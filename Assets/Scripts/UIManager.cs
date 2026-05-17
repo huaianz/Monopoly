@@ -24,7 +24,6 @@ public class UIManager : MonoBehaviour
     public GameObject playerOverviewPanel;
     public Button overviewToggleBtn;
     private bool isOverviewOpen = false;
-    // 新增：卡牌UI对象池，复用元素减少GC
     private Queue<GameObject> cardItemPool = new Queue<GameObject>();
 
     public GameObject BGMPanel;
@@ -45,8 +44,7 @@ public class UIManager : MonoBehaviour
     {
         rollDiceButton.onClick.AddListener(OnRollDiceClick);
 
-       
-        // ========== 修改：只检查roundNumberText是否已挂载 ==========
+
         if (roundNumberText != null)
         {
             Debug.Log("[UIManager] 使用Inspector手动挂载的Text");
@@ -54,24 +52,20 @@ public class UIManager : MonoBehaviour
         }
         else
         {
-            // 自动初始化（会自动创建RoundPanel和Text）
             InitRoundNumberUI();
         }
-        // 自动绑定背包相关UI元素，无需手动在Inspector赋值
         Canvas canvas = FindObjectOfType<Canvas>();
         if (canvas != null)
         {
-            // 自动查找并绑定背包面板
             if (backpackPanel == null)
             {
                 backpackPanel = canvas.transform.Find("BackpackPanel")?.gameObject;
                 if (backpackPanel != null)
                 {
-                    backpackPanel.SetActive(false); // 默认隐藏背包面板
+                    backpackPanel.SetActive(false);
                     Debug.Log("[UIManager] 自动绑定背包面板完成");
                 }
             }
-            // 自动查找并绑定背包按钮，绑定点击事件
             Transform backpackBtnTransform = canvas.transform.Find("BackpackButton");
             if (backpackBtnTransform != null)
             {
@@ -82,28 +76,18 @@ public class UIManager : MonoBehaviour
                     Debug.Log("[UIManager] 自动绑定背包按钮完成，点击可打开/关闭背包");
                 }
             }
-            // 自动查找卡片列表的父容器
+
             if (backpackPanel != null && cardListParent == null)
             {
                 cardListParent = backpackPanel.transform.Find("CardListParent");
-                if (cardListParent != null)
-                {
-                    Debug.Log("[UIManager] 自动绑定卡片列表容器完成");
-                }
+
             }
         }
         // 自动加载卡片项预制体
         if (cardItemPrefab == null)
         {
             cardItemPrefab = Resources.Load<GameObject>("UI/CardItem");
-            if (cardItemPrefab != null)
-            {
-                Debug.Log("[UIManager] 自动加载卡片项预制体完成");
-            }
-            else
-            {
-                Debug.LogWarning("[UIManager] 未找到UI/CardItem预制体，请确保预制体放在Resources/UI目录下");
-            }
+
         }
 
         // 初始化回合数UI
@@ -121,7 +105,6 @@ public class UIManager : MonoBehaviour
 
         if (roundNumberText != null)
         {
-            Debug.Log("[UIManager] roundNumberText已存在，跳过创建");
             RefreshRoundUI();
             return;
         }
@@ -129,16 +112,14 @@ public class UIManager : MonoBehaviour
         Canvas canvas = FindObjectOfType<Canvas>();
         if (canvas == null) return;
 
-        // ========== 1. 先查找或创建 RoundPanel ==========
         Transform roundPanelTransform = canvas.transform.Find("RoundPanel");
         if (roundPanelTransform != null)
         {
             roundPanel = roundPanelTransform.gameObject;
-            Debug.Log("[UIManager] 找到已有的RoundPanel");
         }
         else
         {
-            // 自动创建 RoundPanel
+
             GameObject panelObj = new GameObject("RoundPanel");
             panelObj.transform.SetParent(canvas.transform, false);
 
@@ -150,7 +131,7 @@ public class UIManager : MonoBehaviour
             panelRect.anchoredPosition = new Vector2(20, 20);
             panelRect.sizeDelta = new Vector2(200, 60);
 
-            // 可选：添加背景图片
+
             Image bgImage = panelObj.AddComponent<Image>();
             bgImage.color = new Color(0, 0, 0, 0.5f); // 半透明黑色背景
 
@@ -158,23 +139,19 @@ public class UIManager : MonoBehaviour
             Debug.Log("[UIManager] 自动创建RoundPanel完成");
         }
 
-        // ========== 2. 在 RoundPanel 下创建 RoundNumberText ==========
         roundNumberText = roundPanel.transform.Find("RoundNumberText")?.GetComponent<Text>();
 
         if (roundNumberText == null)
         {
             GameObject roundObj = new GameObject("RoundNumberText");
-            // ✅ 关键：父节点设置为 roundPanel.transform，而不是 canvas.transform
             roundObj.transform.SetParent(roundPanel.transform, false);
 
-            // 设置Text的RectTransform（在Panel内居中）
             RectTransform rect = roundObj.AddComponent<RectTransform>();
             rect.anchorMin = new Vector2(0, 0);
             rect.anchorMax = new Vector2(1, 1);
             rect.offsetMin = Vector2.zero;
             rect.offsetMax = Vector2.zero;
 
-            // 添加Text组件
             roundNumberText = roundObj.AddComponent<Text>();
             roundNumberText.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
             roundNumberText.fontSize = 24;
@@ -187,7 +164,6 @@ public class UIManager : MonoBehaviour
             shadow.effectColor = new Color(0, 0, 0, 0.5f);
             shadow.effectDistance = new Vector2(2, -2);
 
-            Debug.Log("[UIManager] 回合数Text已创建并挂载到RoundPanel下");
         }
 
         // 初始化显示
@@ -212,15 +188,29 @@ public class UIManager : MonoBehaviour
     /// </summary>
     public void RefreshTurnUI(int actorNumber)
     {
+        //修复：添加空引用保护，防止currentTurnText或rollDiceButton未赋值时崩溃
+        if (currentTurnText == null)
+        {
+            Debug.LogWarning("[UIManager] currentTurnText未赋值，回合UI无法更新");
+            return;
+        }
+        if (rollDiceButton == null)
+        {
+            Debug.LogWarning("[UIManager] rollDiceButton未赋值，骰子按钮状态无法更新");
+        }
+
         PlayerData localPlayer = PlayerData.GetLocalPlayer();
         if (localPlayer != null)
         {
             bool isMyTurn = (localPlayer.photonView.Owner.ActorNumber == actorNumber);
-            if (isMyTurn)
+            // 双重验证 - 同时检查NetworkManager的状态
+            bool isActuallyMyTurn = isMyTurn && NetworkManager.Instance.IsCurrentTurnPlayer(actorNumber);
+
+            if (isActuallyMyTurn)
             {
-                currentTurnText.text = $"✅ 你的回合 - 请掷骰子";
-                rollDiceButton.interactable = true;
-                Debug.Log($"[RefreshTurnUI] 设置 {localPlayer.playerName} 的回合，可以掷骰子");
+                currentTurnText.text = $"你的回合 - 请掷骰子";
+                if (rollDiceButton != null) rollDiceButton.interactable = true;
+                Debug.Log("[UIManager] 骰子按钮已启用");
             }
             else
             {
@@ -234,16 +224,15 @@ public class UIManager : MonoBehaviour
                         break;
                     }
                 }
-                currentTurnText.text = $"⏳ 等待玩家 {turnPlayerName}...";
-                rollDiceButton.interactable = false;
-                Debug.Log($"[RefreshTurnUI] 设置 {localPlayer.playerName} 等待 {turnPlayerName} 的回合");
+                currentTurnText.text = $"等待玩家 {turnPlayerName}...";
+                if (rollDiceButton != null) rollDiceButton.interactable = false;
+                Debug.Log("[UIManager] 骰子按钮已禁用");
             }
         }
         else
         {
-            currentTurnText.text = "⏳ 等待其他玩家...";
-            rollDiceButton.interactable = false;
-            Debug.LogWarning("[RefreshTurnUI] 无法获取本地玩家");
+            currentTurnText.text = "等待其他玩家...";
+            if (rollDiceButton != null) rollDiceButton.interactable = false;
         }
     }
     /// <summary>
@@ -261,6 +250,15 @@ public class UIManager : MonoBehaviour
     /// </summary>
     public void ToggleBackpackPanel()
     {
+        // 检查是否当前回合玩家，非自己回合不能打开背包
+        PlayerData localPlayer = PlayerData.GetLocalPlayer();
+        if (localPlayer != null && localPlayer.photonView != null
+            && !NetworkManager.Instance.IsCurrentTurnPlayer(localPlayer.photonView.Owner.ActorNumber))
+        {
+            Debug.Log("[UIManager] 不是你的回合，无法打开背包！");
+            return;
+        }
+
         bool isActive = !backpackPanel.activeSelf;
         if (isActive)
         {
@@ -388,11 +386,9 @@ public class UIManager : MonoBehaviour
     /// </summary>
     public void RefreshPlayerInfo(PlayerData player)
     {
-        // ✅ 核心修复：先加两层空判断，为null直接返回，不会再报错
         if (player == null || player.photonView == null)
             return;
 
-        // 如果是本地玩家，同步更新他的PlayerMovement的UI
         if (player.photonView.IsMine)
         {
             var movement = player.GetComponent<PlayerMovement>();
@@ -417,7 +413,6 @@ public class UIManager : MonoBehaviour
     /// </summary>
     public void ShowGameOverWin(string winnerName)
     {
-        // 复用你现有的事件弹窗，不用加新的UI
         PlayerData localPlayer = PlayerData.GetLocalPlayer();
         if (localPlayer != null)
         {
@@ -449,11 +444,23 @@ public class UIManager : MonoBehaviour
     }
 
 
+    /// <summary>
+    /// 递归查找指定名称的 Content 子对象
+    /// </summary>
+    Transform FindContentRecursive(Transform parent, string targetName)
+    {
+        foreach (Transform child in parent.GetComponentsInChildren<Transform>(true))
+        {
+            if (child.name == targetName)
+                return child;
+        }
+        return null;
+    }
+
     void InitPlayerOverviewPanel()
     {
         Canvas canvas = FindObjectOfType<Canvas>();
 
-        // ========== 1. 先初始化独立的开关按钮（永远显示，不会隐藏） ==========
         // 先在场景里找你有没有手动放好按钮
         overviewToggleBtn = canvas.transform.Find("OverviewToggleBtn")?.GetComponent<Button>();
         if (overviewToggleBtn == null)
@@ -472,7 +479,6 @@ public class UIManager : MonoBehaviour
             }
         }
 
-        // ========== 2. 初始化总览面板（这个是可以开关的） ==========
         // 先在场景里找你有没有手动放好面板
         playerOverviewPanel = canvas.transform.Find("PlayerOverviewPanel")?.gameObject;
         if (playerOverviewPanel == null)
@@ -492,24 +498,41 @@ public class UIManager : MonoBehaviour
             rect.anchoredPosition = new Vector2(-10, -50);
         }
 
-        // ========== 3. 绑定按钮的点击事件 ==========
         if (overviewToggleBtn != null)
         {
             overviewToggleBtn.onClick.AddListener(ToggleOverviewPanel);
         }
 
-        // ========== 4. 加载所有玩家的信息条目 ==========
         Transform content = playerOverviewPanel.transform.Find("ScrollView/Viewport/PlayerListContent");
         if (content == null) content = playerOverviewPanel.transform.Find("PlayerListContent");
         if (content == null)
         {
-            Debug.LogError("没找到PlayerListContent！");
+            // 尝试递归查找任何名为 PlayerListContent 或 Content 的 Transform
+            content = FindContentRecursive(playerOverviewPanel.transform, "PlayerListContent");
+            if (content == null)
+                content = FindContentRecursive(playerOverviewPanel.transform, "Content");
+        }
+
+        if (content == null)
+        {
+            Debug.LogError("[UIManager] 没找到PlayerListContent！请检查PlayerOverviewPanel预制体结构");
             return;
         }
 
+        // 清理：销毁Content下的所有预置条目
         for (int i = content.childCount - 1; i >= 0; i--)
         {
-            Destroy(content.GetChild(i).gameObject);
+            DestroyImmediate(content.GetChild(i).gameObject);
+        }
+        // 同时清理playerOverviewPanel中其他位置可能存在的预置PlayerInfoItem
+        PlayerInfoItem[] prebuiltItems = playerOverviewPanel.GetComponentsInChildren<PlayerInfoItem>(true);
+        foreach (var item in prebuiltItems)
+        {
+            if (item != null && item.gameObject != null && item.targetPlayer == null)
+            {
+                // 只销毁尚未绑定玩家数据的预置条目（避免误删运行时添加的）
+                DestroyImmediate(item.gameObject);
+            }
         }
 
         GameObject itemPrefab = Resources.Load<GameObject>("UI/PlayerInfoItem");
@@ -519,14 +542,7 @@ public class UIManager : MonoBehaviour
             return;
         }
 
-        //foreach (var player in PlayerData.GetAllPlayers())
-        //{
-        //    GameObject itemObj = Instantiate(itemPrefab, content);
-        //    PlayerInfoItem item = itemObj.GetComponent<PlayerInfoItem>();
-        //    item.Init(player);
-        //}
 
-        // 修复：初始状态默认隐藏总览面板，只显示按钮，点击才会打开
         playerOverviewPanel.SetActive(false);
         isOverviewOpen = false;
         if (overviewToggleBtn != null)
@@ -548,18 +564,10 @@ public class UIManager : MonoBehaviour
         // 只切换总览面板的显示，按钮一直显示！
         playerOverviewPanel.SetActive(isOverviewOpen);
 
-        // 新增下面这段代码（打开面板时强制刷新所有玩家数据）
         if (isOverviewOpen)
         {
-            // 找到所有玩家信息Item，刷新它们的数据
-            PlayerInfoItem[] items = playerOverviewPanel.GetComponentsInChildren<PlayerInfoItem>(true);
-            foreach (var item in items)
-            {
-                if (item != null && item.targetPlayer != null)
-                {
-                    item.RefreshInfo();
-                }
-            }
+            // 重建面板：清理旧条目，按当前实际玩家数量重新添加
+            RebuildPlayerOverviewPanel();
         }
 
         // 切换按钮的文字，告诉你当前状态
@@ -573,21 +581,107 @@ public class UIManager : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// 重建玩家总览面板：清理所有条目后重新添加当前所有玩家
+    /// 这是防止联机时出现多余条目的核心保险机制
+    /// </summary>
+    void RebuildPlayerOverviewPanel()
+    {
+        if (playerOverviewPanel == null) return;
 
-    // 把原来的注释删掉，启用这个方法
+        // 1. 找到 Content
+        Transform content = playerOverviewPanel.transform.Find("ScrollView/Viewport/PlayerListContent");
+        if (content == null) content = playerOverviewPanel.transform.Find("PlayerListContent");
+        if (content == null) content = FindContentRecursive(playerOverviewPanel.transform, "PlayerListContent");
+        if (content == null) content = FindContentRecursive(playerOverviewPanel.transform, "Content");
+
+        if (content == null)
+        {
+            Debug.LogError("[UIManager] RebuildPlayerOverviewPanel: 找不到Content！");
+            return;
+        }
+
+        // 2. 清理所有现有条目
+        for (int i = content.childCount - 1; i >= 0; i--)
+        {
+            DestroyImmediate(content.GetChild(i).gameObject);
+        }
+
+        // 3. 获取当前所有实际玩家（通过PhotonNetwork.PlayerList确保只包含联机玩家）
+        var allPlayerData = PlayerData.GetAllPlayers();
+        if (allPlayerData == null || allPlayerData.Length == 0)
+        {
+            Debug.LogWarning("[UIManager] 没有可用的玩家数据");
+            return;
+        }
+
+        // 4. 使用 ActorNumber 去重，确保每个Photon玩家只显示一次
+        HashSet<int> addedActorNumbers = new HashSet<int>();
+        foreach (var player in allPlayerData)
+        {
+            if (player == null || player.photonView == null || player.photonView.Owner == null)
+                continue;
+
+            int actorNumber = player.photonView.Owner.ActorNumber;
+            if (addedActorNumbers.Contains(actorNumber))
+                continue; // 同一个ActorNumber已添加过，跳过重复对象
+
+            addedActorNumbers.Add(actorNumber);
+            AddPlayerInfoItem(player);
+        }
+
+        Debug.Log($"[UIManager] 玩家总览面板已重建，共 {addedActorNumbers.Count} 个玩家条目");
+    }
+
+
     public void AddPlayerInfoItem(PlayerData player)
     {
         if (playerOverviewPanel == null) return;
-        // 找到列表的Content
+        if (player == null) return;
+
+        // 找到列表的Content（增强容错：尝试多条路径）
         Transform content = playerOverviewPanel.transform.Find("ScrollView/Viewport/PlayerListContent");
         if (content == null) content = playerOverviewPanel.transform.Find("PlayerListContent");
-        if (content == null) return;
-        // 加载条目预制体，添加进去
+        if (content == null) content = FindContentRecursive(playerOverviewPanel.transform, "PlayerListContent");
+        if (content == null) content = FindContentRecursive(playerOverviewPanel.transform, "Content");
+
+        if (content == null)
+        {
+            Debug.LogError("[UIManager] AddPlayerInfoItem: 找不到Content，无法添加玩家条目！");
+            return;
+        }
+
+        // 使用 ActorNumber 进行重复检查（比对象引用更可靠）
+        int actorNumber = -1;
+        if (player.photonView != null && player.photonView.Owner != null)
+            actorNumber = player.photonView.Owner.ActorNumber;
+
+        if (actorNumber > 0)
+        {
+            PlayerInfoItem[] existingItems = content.GetComponentsInChildren<PlayerInfoItem>(true);
+            foreach (var existing in existingItems)
+            {
+                if (existing == null) continue;
+                if (existing.targetPlayer == null) continue;
+                if (existing.targetPlayer.photonView != null && existing.targetPlayer.photonView.Owner != null
+                    && existing.targetPlayer.photonView.Owner.ActorNumber == actorNumber)
+                {
+                    return; // 同一个ActorNumber已存在，不再重复添加
+                }
+            }
+        }
+
+        // 加载条目预制体，添加到Content中
         GameObject itemPrefab = Resources.Load<GameObject>("UI/PlayerInfoItem");
-        if (itemPrefab == null) return;
+        if (itemPrefab == null)
+        {
+            Debug.LogError("[UIManager] PlayerInfoItem 预制体未找到！");
+            return;
+        }
         GameObject itemObj = Instantiate(itemPrefab, content);
         PlayerInfoItem item = itemObj.GetComponent<PlayerInfoItem>();
-        item.Init(player);
+        if (item != null)
+            item.Init(player);
     }
 
     /// <summary>
@@ -616,19 +710,7 @@ public class UIManager : MonoBehaviour
             {
                 // 找到对应的格子对象，更新其视觉效果
                 GridData grid = MapManager.Instance.GetGridData(MapType.Normal, propertyId);
-                if (grid != null)
-                {
-                    // ✅ 这里添加你的格子UI更新逻辑，比如：
-                    // 1. 找到格子的GameObject，修改其材质颜色为玩家的颜色
-                    // 2. 显示所有者名称标签
-                    // 示例：
-                    // GameObject gridObj = GameObject.Find($"Grid_{propertyId}");
-                    // if (gridObj != null)
-                    // {
-                    //     Renderer renderer = gridObj.GetComponent<Renderer>();
-                    //     renderer.material.color = player.playerColor; // 你需要给PlayerData加个playerColor字段
-                    // }
-                }
+
             }
         }
     }
@@ -642,7 +724,6 @@ public class UIManager : MonoBehaviour
     // 点击按钮：退出游戏
     public void QuitGame()
     {
-        // 编辑器模式下停止播放，打包后直接退出应用
 #if UNITY_EDITOR
         UnityEditor.EditorApplication.isPlaying = false;
 #else

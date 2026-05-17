@@ -457,8 +457,8 @@ MonoBehaviour:
   stopRemainingTurns: 0
   nextStepDouble: 0
   hasNoDamageFlipCard: 0
-  linkedPlayerActorNumber: -1
   baiJinMianKengRemainingTimes: 0
+  linkedPlayerActorNumber: -1
   blackGoldFreeRentRemainingTimes: 0
   canRollExtraDice: 0
 --- !u!114 &2826848333431947928

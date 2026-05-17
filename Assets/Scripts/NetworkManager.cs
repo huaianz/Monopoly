@@ -3,6 +3,7 @@ using Photon.Realtime;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using UnityEngine;
 public class NetworkManager : MonoBehaviourPunCallbacks
 {
@@ -82,12 +83,14 @@ public class NetworkManager : MonoBehaviourPunCallbacks
     public override void OnPlayerEnteredRoom(Player newPlayer)
     {
         Debug.Log("玩家 " + newPlayer.NickName + " 加入房间");
+        ActionLogManager.LogSystem($"玩家 {newPlayer.NickName} 加入了房间");
         StartCoroutine(DelayedInitTurnOrder());
     }
 
     public override void OnPlayerLeftRoom(Player otherPlayer)
     {
         Debug.Log("玩家 " + otherPlayer.NickName + " 离开房间");
+        ActionLogManager.LogSystem($"玩家 {otherPlayer.NickName} 离开了房间");
         int leftIndex = -1;
         for (int i = 0; i < turnOrderList.Count; i++)
         {
@@ -110,8 +113,47 @@ public class NetworkManager : MonoBehaviourPunCallbacks
                 currentTurnIndex++;
             }
         }
+        // 清理离开玩家的游戏数据
+        CleanupLeftPlayer(otherPlayer.ActorNumber);
+
         loadedPlayers.Remove(otherPlayer.ActorNumber);
         StartCoroutine(DelayedInitTurnOrder());
+    }
+
+    /// <summary>
+    /// 清理离开玩家的游戏数据：释放房产、隐藏对象、触发胜利检查
+    /// </summary>
+    void CleanupLeftPlayer(int actorNumber)
+    {
+        // 找到离开玩家的 PlayerData
+        PlayerData leftPlayer = null;
+        foreach (var p in PlayerData.GetAllPlayers())
+        {
+            if (p != null && p.photonView != null && p.photonView.Owner != null
+                && p.photonView.Owner.ActorNumber == actorNumber)
+            {
+                leftPlayer = p;
+                break;
+            }
+        }
+        if (leftPlayer == null) return;
+
+        // 1. 释放该玩家拥有的所有房产（变为无主状态）
+        if (leftPlayer.ownedPropertyIds != null && leftPlayer.ownedPropertyIds.Count > 0)
+        {
+            int releasedCount = leftPlayer.ownedPropertyIds.Count;
+            leftPlayer.ownedPropertyIds.Clear();
+            ActionLogManager.LogSystem($"玩家 {leftPlayer.playerName} 离开，其 {releasedCount} 处房产已释放");
+        }
+
+        // 2. 隐藏该玩家的 GameObject，防止后续逻辑遍历到"幽灵"玩家
+        if (leftPlayer.gameObject != null && leftPlayer.gameObject.activeSelf)
+        {
+            leftPlayer.gameObject.SetActive(false);
+        }
+
+        // 3. 触发胜利条件检查（如果只剩一人则判定胜利）
+        if (gameStarted) CheckGameOver();
     }
 
     IEnumerator DelayedInitTurnOrder()
@@ -201,6 +243,7 @@ public class NetworkManager : MonoBehaviourPunCallbacks
             return;
         }
         gameStarted = true;
+        ActionLogManager.LogSystem("游戏开始！所有玩家准备就绪");
         Debug.Log("游戏开始！通知所有客户端生成玩家");
         if (photonView != null)
         {
@@ -260,14 +303,19 @@ public class NetworkManager : MonoBehaviourPunCallbacks
         }
         if (photonView != null)
         {
-            photonView.RPC("RPC_StartPlayerTurn", RpcTarget.All, targetPlayer.ActorNumber);
+            //修复：同步totalRound给所有客户端，确保回合数UI在所有客户端正确显示
+            photonView.RPC("RPC_StartPlayerTurn", RpcTarget.All, targetPlayer.ActorNumber, totalRound);
         }
     }
 
     [PunRPC]
-    public void RPC_StartPlayerTurn(int actorNumber)
+    //修复：增加totalRound参数，同步回合数给所有客户端
+    public void RPC_StartPlayerTurn(int actorNumber, int syncTotalRound)
     {
-        Debug.Log("收到回合开始RPC，当前玩家Actor：" + actorNumber);
+        currentTurnPlayerActorNumber = actorNumber;
+        //修复：同步主机的回合数到本地
+        totalRound = syncTotalRound;
+
         var allPlayers = PlayerData.GetAllPlayers();
         if (allPlayers != null && allPlayers.Length > 0)
         {
@@ -276,10 +324,15 @@ public class NetworkManager : MonoBehaviourPunCallbacks
                 PlayerData p = allPlayers[i];
                 if (p != null && p.photonView != null)
                 {
-                    p.IsRoll = (p.photonView.Owner.ActorNumber == actorNumber);
+                    // 修复：使用 RPC_SetIsRoll 代替直接赋值，避免与 OnPhotonSerializeView 的同步竞争
+                    // OnPhotonSerializeView 的 stream 可能携带旧的 IsRoll=false，在 RPC 之后到达并覆盖正确值
+                    bool shouldRoll = (p.photonView.Owner.ActorNumber == actorNumber);
+                    p.photonView.RPC("RPC_SetIsRoll", RpcTarget.All, shouldRoll);
+                    Debug.Log("玩家 " + p.playerName + " 的IsRoll将通过RPC同步为：" + shouldRoll);
                     Debug.Log("玩家 " + p.playerName + " 的IsRoll：" + p.IsRoll);
+
                     // ✅ 新增：如果是当前回合玩家，调用OnTurnStart重置所有状态
-                    if (p.IsRoll)
+                    if (shouldRoll)
                     {
                         PlayerMovement movement = p.GetComponent<PlayerMovement>();
                         if (movement != null)
@@ -293,7 +346,24 @@ public class NetworkManager : MonoBehaviourPunCallbacks
         if (UIManager.Instance != null)
         {
             UIManager.Instance.RefreshTurnUI(actorNumber);
-            UIManager.Instance.RefreshRoundUI();  // 新增：刷新回合数显示
+            //修复：同时刷新回合数UI
+            UIManager.Instance.RefreshRoundUI();
+        }
+
+        //修复：记录回合开始
+        PlayerData turnPlayer = null;
+        foreach (var p in PlayerData.GetAllPlayers())
+        {
+            if (p != null && p.photonView != null && p.photonView.Owner.ActorNumber == actorNumber)
+            {
+                turnPlayer = p;
+                break;
+            }
+        }
+        if (turnPlayer != null)
+        {
+            ActionLogManager.Log(turnPlayer.playerName, ActionType.TurnStart,
+                $"第{totalRound}回合开始", 0, actorNumber);
         }
     }
     #endregion
@@ -409,6 +479,21 @@ public class NetworkManager : MonoBehaviourPunCallbacks
         isProcessingTurnEnd = true;
 
         if (!PhotonNetwork.IsMasterClient) return;
+        //修复：记录回合结束
+        PlayerData endTurnPlayer = null;
+        foreach (var p in PlayerData.GetAllPlayers())
+        {
+            if (p != null && p.photonView != null && p.photonView.Owner.ActorNumber == currentTurnPlayerActorNumber)
+            {
+                endTurnPlayer = p;
+                break;
+            }
+        }
+        if (endTurnPlayer != null)
+        {
+            ActionLogManager.Log(endTurnPlayer.playerName, ActionType.TurnEnd,
+                $"第{totalRound}回合结束", 0, currentTurnPlayerActorNumber);
+        }
         Debug.Log("[EndTurn] 当前回合结束，currentTurnIndex: " + currentTurnIndex);
 
         currentTurnIndex++;
@@ -417,9 +502,6 @@ public class NetworkManager : MonoBehaviourPunCallbacks
             currentTurnIndex = 0;
             totalRound++;
             Debug.Log($"全局回合：{totalRound}/{WIN_MAX_ROUND}");
-
-            // 新增：同步回合数变化到所有客户端并更新UI
-            photonView.RPC("RPC_SyncRoundNumber", RpcTarget.All, totalRound);
         }
         Debug.Log("[EndTurn] 切换到下一个玩家，新索引: " + currentTurnIndex);
 
@@ -469,23 +551,6 @@ public class NetworkManager : MonoBehaviourPunCallbacks
         }
     }
 
-
-    /// <summary>
-    /// 同步回合数到所有客户端并更新UI
-    /// </summary>
-    [PunRPC]
-    public void RPC_SyncRoundNumber(int newTotalRound)
-    {
-        totalRound = newTotalRound;
-        Debug.Log($"[RPC] 同步回合数：第 {totalRound + 1} 回合");
-
-        // 更新UI显示
-        if (UIManager.Instance != null)
-        {
-            UIManager.Instance.RefreshRoundUI();
-        }
-    }
-
     private Vector3 CalculateSpawnPosition(int playerIndex)
     {
         Vector3 startPos = Vector3.zero;
@@ -499,6 +564,184 @@ public class NetworkManager : MonoBehaviourPunCallbacks
         float offsetX = (playerIndex % 2) * spacing;
         float offsetZ = (playerIndex / 2) * spacing;
         return new Vector3(startPos.x + offsetX, startPos.y, startPos.z + offsetZ);
+    }
+    #endregion
+
+    #region 骰子红包事件处理
+    /// <summary>
+    /// 客户端请求主机处理骰子红包事件
+    /// 由走到格子的玩家客户端发起，主机统一处理保证同步
+    /// </summary>
+    [PunRPC]
+    public void RPC_RequestDiceRedPacket(int triggerActorNumber)
+    {
+        if (!PhotonNetwork.IsMasterClient) return;
+
+        // 找到触发者
+        PlayerData triggerPlayer = null;
+        foreach (var p in PlayerData.GetAllPlayers())
+        {
+            if (p != null && p.photonView != null && p.photonView.Owner != null
+                && p.photonView.Owner.ActorNumber == triggerActorNumber)
+            {
+                triggerPlayer = p;
+                break;
+            }
+        }
+
+        // 给触发者+1血
+        if (triggerPlayer != null)
+        {
+            triggerPlayer.photonView.RPC("RPC_UpdateHp", RpcTarget.All, triggerPlayer.hp + 1);
+        }
+
+        // 遍历所有玩家摇骰子、发钱
+        StringBuilder resultBuilder = new StringBuilder();
+        resultBuilder.AppendLine("所有玩家摇两次骰子，点数总和×100为奖励！");
+        resultBuilder.AppendLine();
+
+        foreach (var targetPlayer in PlayerData.GetAllPlayers())
+        {
+            if (targetPlayer == null || targetPlayer.photonView == null || targetPlayer.photonView.Owner == null)
+                continue;
+
+            int dice1 = Random.Range(1, 7);
+            int dice2 = Random.Range(1, 7);
+            int total = dice1 + dice2;
+            int reward = total * 100;
+
+            // 给对应玩家发放奖励
+            targetPlayer.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, targetPlayer.money + reward);
+            resultBuilder.AppendLine($"  {targetPlayer.playerName}: {dice1}+{dice2}={total}点 → +{reward}元");
+        }
+
+        if (triggerPlayer != null)
+        {
+            resultBuilder.AppendLine();
+            resultBuilder.AppendLine($"触发者 {triggerPlayer.playerName} 额外恢复1点生命值！");
+        }
+
+        string resultDesc = resultBuilder.ToString();
+
+        // 记录历史日志
+        ActionLogManager.Log(triggerPlayer != null ? triggerPlayer.playerName : "未知玩家",
+            ActionType.TriggerEvent, "触发骰子红包，所有玩家摇骰子获得金钱", 0, triggerActorNumber);
+
+        // 同步结果给所有客户端显示
+        if (photonView != null)
+        {
+            photonView.RPC("RPC_SyncDiceRedPacketResult", RpcTarget.All, resultDesc, triggerActorNumber);
+        }
+    }
+
+    /// <summary>
+    /// 主机同步骰子红包结果给所有客户端
+    /// 触发者显示确认UI结束回合，其他玩家显示3秒提示
+    /// </summary>
+    [PunRPC]
+    public void RPC_SyncDiceRedPacketResult(string resultDesc, int triggerActorNumber)
+    {
+        // 找到本地玩家
+        PlayerData localPlayer = PlayerData.GetLocalPlayer();
+        if (localPlayer == null) return;
+
+        PlayerMovement pm = localPlayer.GetComponent<PlayerMovement>();
+        if (pm == null) return;
+
+        // 只有触发者显示确认UI并控制回合结束
+        bool isTrigger = (localPlayer.photonView.Owner.ActorNumber == triggerActorNumber);
+        pm.ShowDiceRedPacketResult(resultDesc, isTrigger);
+    }
+
+    /// <summary>
+    /// 客户端请求主机处理舍己为人大红包事件
+    /// 由走到格子的玩家客户端发起，主机统一处理保证同步
+    /// </summary>
+    [PunRPC]
+    public void RPC_RequestSheJiWeiRen(int triggerActorNumber)
+    {
+        if (!PhotonNetwork.IsMasterClient) return;
+
+        // 找到触发者
+        PlayerData triggerPlayer = null;
+        foreach (var p in PlayerData.GetAllPlayers())
+        {
+            if (p != null && p.photonView != null && p.photonView.Owner != null
+                && p.photonView.Owner.ActorNumber == triggerActorNumber)
+            {
+                triggerPlayer = p;
+                break;
+            }
+        }
+
+        if (triggerPlayer == null) return;
+
+        // 1. 触发者+2000元
+        triggerPlayer.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, triggerPlayer.money + 2000);
+
+        // 2. 主机统一摇骰子
+        int dicePoint = Random.Range(1, 7);
+        int giveMoney = dicePoint * 100;
+
+        // 3. 收集有效其他玩家（排除自己、已淘汰、null）
+        List<PlayerData> validOthers = new List<PlayerData>();
+        foreach (var p in PlayerData.GetAllPlayers())
+        {
+            if (p == null) continue;
+            if (!p.gameObject.activeSelf) continue; // 过滤淘汰玩家
+            if (p.photonView == null || p.photonView.Owner == null) continue;
+            if (p.photonView.Owner.ActorNumber == triggerActorNumber) continue; // 排除自己
+            validOthers.Add(p);
+        }
+
+        // 4. 分钱并构建结果描述
+        StringBuilder resultBuilder = new StringBuilder();
+        resultBuilder.AppendLine($"骰子点数：{dicePoint}，每名玩家分得 {giveMoney} 元");
+        resultBuilder.AppendLine();
+
+        if (validOthers.Count >= 2)
+        {
+            validOthers[0].photonView.RPC("RPC_UpdateMoney", RpcTarget.All, validOthers[0].money + giveMoney);
+            validOthers[1].photonView.RPC("RPC_UpdateMoney", RpcTarget.All, validOthers[1].money + giveMoney);
+            resultBuilder.AppendLine($"给 {validOthers[0].playerName}、{validOthers[1].playerName} 各 {giveMoney} 元");
+        }
+        else if (validOthers.Count == 1)
+        {
+            validOthers[0].photonView.RPC("RPC_UpdateMoney", RpcTarget.All, validOthers[0].money + giveMoney);
+            resultBuilder.AppendLine($"给 {validOthers[0].playerName} {giveMoney} 元");
+        }
+        else
+        {
+            resultBuilder.AppendLine("当前没有其他玩家可以分配");
+        }
+
+        string resultDesc = resultBuilder.ToString();
+
+        // 记录历史日志
+        ActionLogManager.Log(triggerPlayer.playerName, ActionType.GainMoney,
+            $"舍己为人获得了2000元！{resultDesc}", 2000, triggerActorNumber);
+
+        // 同步结果给所有客户端
+        if (photonView != null)
+        {
+            photonView.RPC("RPC_SyncSheJiWeiRenResult", RpcTarget.All, resultDesc, triggerActorNumber, dicePoint, giveMoney);
+        }
+    }
+
+    /// <summary>
+    /// 主机同步舍己为人结果给所有客户端
+    /// </summary>
+    [PunRPC]
+    public void RPC_SyncSheJiWeiRenResult(string resultDesc, int triggerActorNumber, int dicePoint, int giveMoney)
+    {
+        PlayerData localPlayer = PlayerData.GetLocalPlayer();
+        if (localPlayer == null) return;
+
+        PlayerMovement pm = localPlayer.GetComponent<PlayerMovement>();
+        if (pm == null) return;
+
+        bool isTrigger = (localPlayer.photonView.Owner.ActorNumber == triggerActorNumber);
+        pm.ShowSheJiWeiRenResult(resultDesc, isTrigger, dicePoint, giveMoney);
     }
     #endregion
 }

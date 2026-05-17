@@ -30,18 +30,18 @@ public enum GridType
     HeavenMoney1000,    // 天堂捡钱格子
     HeavenMoney50,      // 天堂小零钱格子
     HeavenHp1,           // 天堂生命药水格子
-    StopEvent,      // 新增：止步事件格子
-    NormalCardEvent,    // 新增：普通道具翻卡事件格子
-    LoveMeEvent, // 新增：爱我吗？事件
-    DemonFeast,    // 新增：恶魔的盛宴格子
-    Violation,     // 新增：违规格子
-    BlackHole,     // 新增：黑洞格子
-    GoodBrother, // 新增：好兄弟事件格子
-    BlackCardGrid, // 新增：黑卡格子（停在这里获得黑卡）
-    YanWangTieGrid, // 新增：阎王帖格子（停在这里获得卡）
-    RecycleHomeEvent, // 新增：拆房子事件格子
-    BoXueEvent,       // 新增：剥削事件格子
-    PoCaiEvent,       // 新增：破财不消灾事件格子
+    StopEvent,      // 止步事件格子
+    NormalCardEvent,    // 普通道具翻卡事件格子
+    LoveMeEvent, // 爱我吗？事件
+    DemonFeast,    // 恶魔的盛宴格子
+    Violation,     // 违规格子
+    BlackHole,     // 黑洞格子
+    GoodBrother, // 好兄弟事件格子
+    BlackCardGrid, // 黑卡格子（停在这里获得黑卡）
+    YanWangTieGrid, // 阎王帖格子（停在这里获得卡）
+    RecycleHomeEvent, // 拆房子事件格子
+    BoXueEvent,       // 剥削事件格子
+    PoCaiEvent,       // 破财不消灾事件格子
     QiongSuanEvent,    // 穷酸事件格子
     HellStopEvent,    // 地狱止步格子
     TianJiangGanLinEvent,    // 天降甘霖
@@ -78,7 +78,7 @@ public enum BuffType
     HpUp,           // 生命提升
     HpDown,         // 生命扣除
     LifeDeathArea,  // 生死区域状态
-    // ===== 卡牌相关Buff =====
+    // 卡牌相关Buff
     Shield,         // 护盾，抵挡一次负面效果
     SpeedUp,        // 加速，移动速度提升
     LuckyCard,      // 幸运卡，抽卡必定正面效果
@@ -89,7 +89,7 @@ public enum BuffType
     LifeDeathHeaven,    // 天堂Buff，步数+1，每回合+100元
     LifeDeathHell,       // 地狱Buff，步数-1，每回合-100元
     StepHalvedMinusOne,         // 中招Debuff，下次移动步数减半-1
-    Stop2Turns,     // 新增：停止2回合的Debuff
+    Stop2Turns,     // 停止2回合的Debuff
     SkipHellOnce,        // 天神Buff：自己跳过一次地狱
     SkipHeavenOnce,      // 天神Buff：某玩家跳过一次天堂
     BaiJinMianKeng,      // 白金免坑Buff：可抵挡2次止步倒退效果

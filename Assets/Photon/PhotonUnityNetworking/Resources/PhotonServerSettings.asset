@@ -98,6 +98,16 @@ MonoBehaviour:
   - RPC_SyncRecord
   - RPC_RequestEndTurn
   - RPC_SendLoadedToMaster
+  - RPC_NotifyDiceResult
+  - RPC_FollowToMap
+  - RPC_FollowToNormalMap
+  - RPC_RequestFullHistory
+  - RPC_SyncActionLog
+  - RPC_RequestDiceRedPacket
+  - RPC_RequestSheJiWeiRen
+  - RPC_SyncDiceRedPacketResult
+  - RPC_SyncSheJiWeiRenResult
+  - RPC_SyncBlackCardTarget
   DisableAutoOpenWizard: 1
   ShowSettings: 1
   DevRegionSetOnce: 1

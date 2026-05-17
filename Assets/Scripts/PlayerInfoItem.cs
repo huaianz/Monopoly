@@ -10,7 +10,7 @@ public class PlayerInfoItem : MonoBehaviour
     public Text text_HP;
     public Text text_Money;
     public Text text_Property;
-    public PlayerData targetPlayer;
+    public PlayerData targetPlayer;//声明一个palyerdata，表示这个UI要显示那个玩家的数据
 
     // 初始化条目，绑定对应的玩家数据
     public void Init(PlayerData player)
@@ -21,17 +21,23 @@ public class PlayerInfoItem : MonoBehaviour
 
     void Update()
     {
-        // 实时更新玩家的状态，保证信息同步
-        if (targetPlayer != null)
-        {
-            RefreshInfo();
-        }
+
     }
 
-    // 刷新玩家的所有信息
+    private void OnEnable()
+    {
+        EventHandler.UpdatePlayerUI += RefreshInfo;
+    }
+    private void OnDisable()
+    {
+        EventHandler.UpdatePlayerUI -= RefreshInfo;
+    }
+
+    // 刷新玩家的所有信息（如果每帧都进行更新的话会导致产生大量GC）
     public void RefreshInfo()
     {
-        string displayName = "玩家"; // 默认值
+        //先取一个默认名字作为玩家名，后续获取到再更改
+        string displayName = "玩家";
 
         // 先判断photonView.Owner是不是已经初始化好了
         if (targetPlayer.photonView != null && targetPlayer.photonView.Owner != null)
@@ -59,7 +65,7 @@ public class PlayerInfoItem : MonoBehaviour
             {
                 if (MapManager.Instance != null && MapManager.Instance.gridList != null)
                 {
-                    // ✅ 所有地产都在普通地图，强制从普通地图获取数据
+                    //所有地产都在普通地图，强制从普通地图获取数据
                     GridData grid = MapManager.Instance.GetGridData(MapType.Normal, propertyId);
                     if (grid != null)
                     {

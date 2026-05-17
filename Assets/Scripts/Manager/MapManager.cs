@@ -111,7 +111,7 @@
 //        list.Add(new GridData(5, GridType.TianTangAddMoney50Event, "捡到小钱50", MapType.Heaven));
 //        list.Add(new GridData(6, GridType.TianTangAddHp1Event, "生命药水", MapType.Heaven));
 //        //list.Add(new GridData(7, GridType.TianTangMoneyChoiceEvent, "天堂二选一", MapType.Heaven));
-//        list.Add(new GridData(7, GridType.TianTangShareEvent, "福利分账", MapType.Heaven));
+//        list.Add(new GridData(7, GridType.TianTangChoiceEvent, "天堂二选一", MapType.Heaven));
 //        list.Add(new GridData(8, GridType.TianTangXiaoWuEvent, "天堂小屋", MapType.Heaven));
 //        list.Add(new GridData(9, GridType.DiceRedPacketEvent, "骰子红包", MapType.Heaven));
 //        list.Add(new GridData(10, GridType.TopFlipCardEvent, "顶级翻卡", MapType.Heaven));
@@ -331,7 +331,6 @@ public class MapManager : MonoBehaviour
             }
             mapGridDic[mapPair.Key] = gridDic;
         }
-        Debug.Log($"[MapManager] 地图初始化完成：");
         Debug.Log($"  - 普通地图：{allMaps[MapType.Normal].Count} 个格子");
         Debug.Log($"  - 天堂正常分支：{allMaps[MapType.Heaven].Count} 个格子");
         Debug.Log($"  - 天堂捡钱分支：{allMaps[MapType.HeavenPickBranch].Count} 个格子");
@@ -391,7 +390,7 @@ public class MapManager : MonoBehaviour
         list.Add(new GridData(5, GridType.TianTangAddMoney50Event, "捡到小钱50", MapType.Heaven));
         list.Add(new GridData(6, GridType.TianTangAddHp1Event, "生命药水", MapType.Heaven));
         //list.Add(new GridData(7, GridType.TianTangMoneyChoiceEvent, "天堂二选一", MapType.Heaven));
-        list.Add(new GridData(7, GridType.TianTangShareEvent, "福利分账", MapType.Heaven));
+        list.Add(new GridData(7, GridType.TianTangChoiceEvent, "天堂二选一", MapType.Heaven));
         list.Add(new GridData(8, GridType.TianTangXiaoWuEvent, "天堂小屋", MapType.Heaven));
         list.Add(new GridData(9, GridType.DiceRedPacketEvent, "骰子红包", MapType.Heaven));
         list.Add(new GridData(10, GridType.TopFlipCardEvent, "顶级翻卡", MapType.Heaven));
@@ -407,7 +406,7 @@ public class MapManager : MonoBehaviour
         return list;
     }
     #endregion
-    #region 天堂地图分支初始化（根据设计图修正，移除多余补全格子）
+    #region 天堂地图分支初始化
     List<GridData> InitHeavenPickBranchMap()
     {
         List<GridData> list = new List<GridData>();
@@ -453,7 +452,7 @@ public class MapManager : MonoBehaviour
         list.Add(new GridData(15, GridType.HellStopEvent, "地狱止步", MapType.Hell));
         // 出口
         list.Add(new GridData(16, GridType.HellGate, "地狱出口", MapType.Hell));
-        // 补全缺失的17号格子
+
         list.Add(new GridData(17, GridType.Normal, "无事发生", MapType.Hell));
         // 特殊格子，ID保持原样，字典查找可以正确找到
         list.Add(new GridData(20, GridType.RecycleHomeEvent, "牛逼的拆房子", MapType.Hell));

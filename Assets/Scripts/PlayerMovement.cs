@@ -11,7 +11,9 @@ using UnityEngine.UI;
 /// </summary>
 public class PlayerMovement : MonoBehaviourPun, IPunObservable
 {
-    // 在 PlayerMovement.cs 中添加：
+    // 修复：静态引用本地 PlayerMovement 实例，替代 FindObjectsOfType（跨场景找不到）
+    public static PlayerMovement LocalInstance { get; private set; }
+
     public static PlayerMovement GetLocalPlayerMovement()
     {
         foreach (var pm in FindObjectsOfType<PlayerMovement>())
@@ -36,7 +38,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     public float lookAtHeight = 1f;
 
     [Header("骰子摄像机设置")]
-    public Vector3 diceCameraOffset = new Vector3(0, 25, 0); // 骰子视角的摄像机偏移，可在Inspector调整
+    public Vector3 diceCameraOffset = new Vector3(0, 25, 0);
     [Header("UI设置")]
     public GameObject eventUI;
     public Text tileTitleText;
@@ -60,11 +62,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     public Transform yunQiButtonContainer;
 
     [Header("地狱分支路径点")]
-    public Transform[] hellNormalWaypoints; // 地狱正常分支：恶魔盛宴→黑洞
-    public Transform[] hellViolationWaypoints; // 地狱违规分支：恶魔盛宴→违规
+    public Transform[] hellNormalWaypoints;
+    public Transform[] hellViolationWaypoints;
     [Header("天堂分支路径点")]
-    public Transform[] heavenNormalWaypoints; // 天堂正常分支：天降甘露→派红包
-    public Transform[] heavenPickBranchWaypoints; // 天堂捡钱分支：天降甘露→舍己为人
+    public Transform[] heavenNormalWaypoints;
+    public Transform[] heavenPickBranchWaypoints;
     [Header("听天由命翻卡设置")]
     public GameObject destinyDrawPanel;
     public Image destinyCardImage;
@@ -77,7 +79,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     public Text text_Money;
     public Text text_Property;
 
-    // 新增：数值滚动组件，自动绑定
+
     private NumberScroll moneyScroll;
     private NumberScroll hpScroll;
 
@@ -88,7 +90,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     public Button hpExchangeCancelBtn;
     [Header("玩家数据")]
     public PlayerData playerData;
-    // 不同地图对应的天空盒材质，你之后在Inspector里拖进去就行
+
     public Material normalSkybox;
     public Material heavenSkybox;
     public Material hellSkybox;
@@ -99,7 +101,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     private bool isSwitchingToBack = false;
     private bool isSwitchingToTop = false;
 
-    // 👇 新增这行
+
     private bool isSwitchingToDice = false;
 
     private GridData currentGrid = null;
@@ -107,9 +109,15 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     private GridState currentGridState = GridState.Normal;
     private Button dynamicOrphanageOption1 = null;
     private Button dynamicOrphanageOption2 = null;
+
+    #region 按钮对象池
+    private Queue<GameObject> orphanageButtonPool = new Queue<GameObject>();
+    private Queue<GameObject> cardEventButtonPool = new Queue<GameObject>();
+    private Queue<GameObject> yunQiButtonPool = new Queue<GameObject>();
+    #endregion
     private CardData pendingCard = null;
-    private bool isCardEvent = false;
     public bool hasDrawnCard = false;
+    private bool isCardEvent = false;
     private Button cardOptionMoney = null;
     private Button cardOptionHp = null;
     private Button yunQiOptionMoney = null;
@@ -121,36 +129,33 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     private bool isInHell = false;
     private Transform[] normalWaypoints = null;
 
-    // 天堂小屋的全局状态（所有玩家共享）
     public static PlayerData heavenHouseOwner = null;
     public static int heavenHouseRemainingTurns = 0;
 
 
 
 
-    // ========== 新增：HOME系列格子映射：骰子点数(1-6) -> 对应的格子ID ==========
-    // ！！重要：你需要根据你自己的地图，把HOME1~HOME6的实际格子ID填进去！！
     private Dictionary<int, int> homeGridMap = new Dictionary<int, int>()
-{
-    {1, 1},   // 点数1 → HOME1的格子ID
-    {2, 2},  // 点数2 → HOME2的格子ID
-    {3, 3},  // 点数3 → HOME3的格子ID
-    {4, 4},  // 点数4 → HOME4的格子ID
-    {5, 5},  // 点数5 → HOME5的格子ID
-    {6, 6},  // 点数6 → HOME6的格子ID
-};
+    {
+        {1, 1},   // 点数1 → HOME1的格子ID
+        {2, 2},  // 点数2 → HOME2的格子ID
+        {3, 3},  // 点数3 → HOME3的格子ID
+        {4, 4},  // 点数4 → HOME4的格子ID
+        {5, 5},  // 点数5 → HOME5的格子ID
+        {6, 6},  // 点数6 → HOME6的格子ID
+    };
 
     // 引用你的骰子对象
-    public Dice recycleDice; // 你可以在Inspector里拖进去，或者代码里找
-    // 【关键修复】添加移动状态锁，防止重复触发移动
+    public Dice recycleDice;
+
     private bool isProcessingMovement = false;
 
-    // 【关键修复】标记当前格子事件是否需要玩家确认后才能结束回合
+
     private bool needConfirmToEndTurn = true;
-    // 【关键修复】标记回合是否已经结束（防止重复结束）
+
     private bool isTurnEnded = false;
 
-    // ✅ 修复：添加超时协程引用字段，用于正确停止协程
+
     private Coroutine drawCardTimeoutCoroutine;
 
     public void OnPhotonSerializeView(PhotonStream stream, PhotonMessageInfo info)
@@ -158,32 +163,33 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         if (stream.IsWriting)
         {
             stream.SendNext(currentPoint);
-            stream.SendNext(isMoving);
-            stream.SendNext(isProcessingMovement);
-            stream.SendNext((int)currentMapType); // ✅ 新增：同步玩家自己的地图状态
+            // 修复：不再同步 isMoving 和 isProcessingMovement，这两个状态完全由本地逻辑控制
+            // 同步它们会导致序列化竞争：延迟到达的旧数据会覆盖本地已重置的正确值
+            // 导致玩家点击骰子/移动没反应（isMoving=true 或 isProcessingMovement=true 拦截）
+            stream.SendNext((int)currentMapType);
         }
         else
         {
             currentPoint = (int)stream.ReceiveNext();
-            isMoving = (bool)stream.ReceiveNext();
-            isProcessingMovement = (bool)stream.ReceiveNext();
-            currentMapType = (MapType)stream.ReceiveNext(); // ✅ 接收地图状态
+            currentMapType = (MapType)stream.ReceiveNext();
+            // isMoving 和 isProcessingMovement 完全由本地控制，不从 stream 读取
         }
     }
 
     void Start()
     {
-        Debug.Log("[Start] 开始初始化");
-        // 获取PlayerData组件
+
         if (playerData == null)
         {
             playerData = GetComponent<PlayerData>();
-            Debug.Log($"[Start] 获取PlayerData组件，玩家名：{playerData?.playerName}");
+
         }
         // 只有本地玩家创建UI和摄像机
         if (photonView.IsMine)
         {
-            Debug.Log("[Start] 是本地玩家，创建UI");
+            // 修复：注册本地实例，供跨场景RPC使用（替代FindObjectsOfType）
+            LocalInstance = this;
+
             CreatePlayerUI();
 
 
@@ -203,7 +209,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         // 所有玩家都需要初始化位置
         StartCoroutine(InitPlayerAtFirstGrid());
 
-        // 【紧急修复】如果2秒后waypoints还是空的，强制初始化
         StartCoroutine(ForceInitWaypoints());
 
 
@@ -211,17 +216,70 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
     void Awake()
     {
-        // 自动加载孤儿院的按钮预制体
+
         if (orphanageButtonPrefab == null)
         {
             orphanageButtonPrefab = Resources.Load<GameObject>("UI/OrphanageButton");
         }
-        // 自动找按钮容器
+
         if (orphanageButtonContainer == null && eventUI != null)
         {
             orphanageButtonContainer = eventUI.transform.Find("OrphanageButtonContainer");
         }
     }
+
+    void OnDestroy()
+    {
+        // 修复：注销本地实例，防止对象销毁后残留引用导致NullReference
+        if (photonView != null && photonView.IsMine && LocalInstance == this)
+        {
+            LocalInstance = null;
+        }
+    }
+
+    #region 按钮对象池通用方法
+
+    /// <summary>
+    /// 从对象池获取一个按钮（优先复用，池空了才Instantiate）
+    /// </summary>
+    GameObject GetPooledButton(GameObject prefab, Transform parent, Queue<GameObject> pool)
+    {
+        GameObject btn;
+        if (pool.Count > 0)
+        {
+            btn = pool.Dequeue();
+            btn.SetActive(true);
+            btn.transform.SetParent(parent, false);
+        }
+        else
+        {
+            btn = Instantiate(prefab, parent);
+            btn.transform.SetParent(parent, false);
+        }
+        // 重置：清理旧的事件监听器
+        Button button = btn.GetComponent<Button>();
+        if (button != null) button.onClick.RemoveAllListeners();
+        return btn;
+    }
+
+    /// <summary>
+    /// 回收容器中的所有按钮到对象池
+    /// </summary>
+    void ReturnButtonsToPool(Transform container, Queue<GameObject> pool)
+    {
+        if (container == null) return;
+        List<Transform> children = new List<Transform>();
+        foreach (Transform child in container) children.Add(child);
+        foreach (Transform child in children)
+        {
+            child.gameObject.SetActive(false);
+            Button btn = child.GetComponent<Button>();
+            if (btn != null) btn.onClick.RemoveAllListeners();
+            pool.Enqueue(child.gameObject);
+        }
+    }
+
+    #endregion
 
     IEnumerator ForceInitWaypoints()
     {
@@ -229,7 +287,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
         if (waypoints == null || waypoints.Length == 0)
         {
-            Debug.LogWarning($"[ForceInitWaypoints] 玩家 {playerData?.playerName} 的waypoints为空，强制初始化");
 
             GameObject wpContainer = GameObject.Find("Waypoints");
             if (wpContainer != null)
@@ -243,7 +300,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 }
 
                 waypoints = validWaypoints.ToArray();
-                Debug.Log($"[ForceInitWaypoints] 强制初始化 {waypoints.Length} 个路径点");
+
 
                 // 设置到第一个路径点
                 if (waypoints.Length > 0)
@@ -257,8 +314,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
     void CreatePlayerUI()
     {
-        Debug.Log("[CreatePlayerUI] 开始创建UI");
-        // 1. 获取或创建 Canvas
+
         Canvas canvas = FindObjectOfType<Canvas>();
         if (canvas == null)
         {
@@ -268,7 +324,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             canvasObj.AddComponent<CanvasScaler>();
             canvasObj.AddComponent<GraphicRaycaster>();
         }
-        // ========== 2. 绑定场景中已有的EventPanel ==========
+
         if (eventUI == null)
         {
             eventUI = canvas.transform.Find("EventPanel")?.gameObject;
@@ -281,14 +337,14 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 orphanageButtonContainer = eventUI.transform.Find("OrphanageButtonContainer");
                 yunQiButtonContainer = eventUI.transform.Find("yunQiButtonContainer");
                 eventUI.SetActive(false);
-                Debug.Log("[CreatePlayerUI] 成功绑定场景中的EventPanel");
+
             }
             else
             {
                 Debug.LogError("[CreatePlayerUI] 场景中未找到EventPanel！");
             }
         }
-        // ========== 3. 绑定场景中已有的CardDrawPanel ==========
+
         if (cardDrawPanel == null)
         {
             cardDrawPanel = canvas.transform.Find("CardDrawPanel")?.gameObject;
@@ -299,14 +355,14 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 cardDescText = cardDrawPanel.transform.Find("CardDescText")?.GetComponent<Text>();
                 cardEventButtonContainer = cardDrawPanel.transform.Find("cardEventButtonContainer");
                 cardDrawPanel.SetActive(false);
-                Debug.Log("[CreatePlayerUI] 成功绑定场景中的CardDrawPanel");
+
             }
             else
             {
                 Debug.LogError("[CreatePlayerUI] 场景中未找到CardDrawPanel！");
             }
         }
-        // ========== 4. 绑定场景中已有的destinyDrawPanel ==========
+
         if (destinyDrawPanel == null)
         {
             destinyDrawPanel = canvas.transform.Find("destinyDrawPanel")?.gameObject;
@@ -316,14 +372,14 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 destinyCardNameText = destinyDrawPanel.transform.Find("destinyCardNameText")?.GetComponent<Text>();
                 destinyCardDescText = destinyDrawPanel.transform.Find("destinyCardDescText")?.GetComponent<Text>();
                 destinyDrawPanel.SetActive(false);
-                Debug.Log("[CreatePlayerUI] 成功绑定场景中的destinyDrawPanel");
+
             }
             else
             {
                 Debug.LogError("[CreatePlayerUI] 场景中未找到destinyDrawPanel！");
             }
         }
-        // ========== 5. 绑定场景中已有的PlayerInfoPanel ==========
+
         if (text_Name == null)
         {
             Transform infoPanel = canvas.transform.Find("PlayerInfoPanel");
@@ -333,14 +389,14 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 text_HP = infoPanel.transform.Find("HP")?.GetComponent<Text>();
                 text_Money = infoPanel.transform.Find("Money")?.GetComponent<Text>();
                 text_Property = infoPanel.transform.Find("Property")?.GetComponent<Text>();
-                Debug.Log("[CreatePlayerUI] 成功绑定场景中的PlayerInfoPanel");
+
             }
             else
             {
                 Debug.LogError("[CreatePlayerUI] 场景中未找到PlayerInfoPanel！");
             }
         }
-        // ========== 6. 加载按钮预制体 ==========
+
         if (orphanageButtonPrefab == null)
             orphanageButtonPrefab = Resources.Load<GameObject>("UI/OrphanageButton") ?? Resources.Load<GameObject>("UI/ButtonPrefab");
         if (cardEventButtonPrefab == null)
@@ -349,12 +405,12 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             yunQiButtonPrefab = Resources.Load<GameObject>("UI/YunQiButton") ?? Resources.Load<GameObject>("UI/ButtonPrefab");
 
 
-        // ========== 7. 创建并激活本地玩家的摄像机 ==========
+
         CreateAndActivateLocalCamera();
-        // ========== 8. 获取天堂和地狱地图路径点 ==========
+
         LoadMapWaypoints();
 
-        // ========== 生命值兑换面板绑定 ==========
+
         if (hpExchangePanel == null)
         {
             hpExchangePanel = canvas.transform.Find("HpExchangePanel")?.gameObject;
@@ -364,7 +420,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 hpExchangeConfirmBtn = hpExchangePanel.transform.Find("ConfirmBtn")?.GetComponent<Button>();
                 hpExchangeCancelBtn = hpExchangePanel.transform.Find("CancelBtn")?.GetComponent<Button>();
                 hpExchangePanel.SetActive(false);
-                Debug.Log("[CreatePlayerUI] 成功绑定生命值兑换面板");
+
             }
         }
     }
@@ -374,16 +430,16 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         int actorNum = photonView.Owner.ActorNumber;
         if (mainCamera != null)
         {
-            Debug.Log("[CreateAndActivateLocalCamera] mainCamera 已存在，跳过创建");
+
             return;
         }
-        Debug.Log("[CreateAndActivateLocalCamera] 开始创建本地玩家摄像机");
+
         GameObject camPrefab = Resources.Load<GameObject>("UI/MainCamera");
         GameObject camObj;
         if (camPrefab != null)
         {
             camObj = Instantiate(camPrefab, transform);
-            Debug.Log("[CreateAndActivateLocalCamera] 使用预制体创建摄像机");
+
         }
         else
         {
@@ -397,7 +453,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             mainCamera.nearClipPlane = 0.1f;
             mainCamera.farClipPlane = 1000f;
             camObj.AddComponent<AudioListener>();
-            Debug.Log("[CreateAndActivateLocalCamera] 动态创建摄像机");
+
         }
         camObj.name = $"MainCamera_Player{actorNum}";
         mainCamera = camObj.GetComponent<Camera>();
@@ -406,7 +462,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         mainCamera.transform.position = transform.position + topCameraOffset;
         mainCamera.transform.rotation = Quaternion.Euler(topCameraRotation);
         DisableSceneMainCamera();
-        Debug.Log($"[CreateAndActivateLocalCamera] 本地玩家摄像机创建并激活完成: {camObj.name}");
+
     }
 
     void DisableSceneMainCamera()
@@ -416,7 +472,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         {
             if (!cam.transform.IsChildOf(transform))
             {
-                Debug.Log($"[DisableSceneMainCamera] 禁用场景摄像机: {cam.name}");
+
                 cam.gameObject.SetActive(false);
                 cam.enabled = false;
             }
@@ -523,7 +579,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     }
                 }
                 heavenNormalWaypoints = validWaypoints.ToArray();
-                Debug.Log($"[LoadMapWaypoints] HeavenNormalWaypoints 加载完成，共 {heavenNormalWaypoints.Length} 个点");
+
             }
         }
         if (heavenPickBranchWaypoints == null || heavenPickBranchWaypoints.Length == 0)
@@ -541,7 +597,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     }
                 }
                 heavenPickBranchWaypoints = validWaypoints.ToArray();
-                Debug.Log($"[LoadMapWaypoints] HeavenPickBranchWaypoints 加载完成，共 {heavenPickBranchWaypoints.Length} 个点");
+
             }
         }
         // 备份普通地图路径点
@@ -550,7 +606,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             if (waypoints != null && waypoints.Length > 0)
             {
                 normalWaypoints = waypoints;
-                Debug.Log($"[LoadMapWaypoints] 已备份普通地图路径点，共 {normalWaypoints.Length} 个点");
+
             }
         }
         // 获取地狱分支路径点
@@ -567,7 +623,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         validWaypoints.Add(t);
                 }
                 hellNormalWaypoints = validWaypoints.ToArray();
-                Debug.Log($"[LoadMapWaypoints] HellNormalWaypoints 加载完成，共 {hellNormalWaypoints.Length} 个点");
+
             }
         }
         if (hellViolationWaypoints == null || hellViolationWaypoints.Length == 0)
@@ -583,7 +639,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         validWaypoints.Add(t);
                 }
                 hellViolationWaypoints = validWaypoints.ToArray();
-                Debug.Log($"[LoadMapWaypoints] HellViolationWaypoints 加载完成，共 {hellViolationWaypoints.Length} 个点");
+
             }
         }
     }
@@ -596,9 +652,24 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         if (isSwitchingToTop)
             SmoothSwitchToTopCamera();
 
-        // 👇 新增这两行
+
         if (isSwitchingToDice)
             SmoothSwitchToDiceCamera();
+
+        // 按 Tab 键主动结束回合（自由回合制）
+        if (Input.GetKeyDown(KeyCode.Tab))
+        {
+            // 只有在自己回合、且没有在移动/处理事件时才能结束回合
+            if (canRollDice && !isMoving && !isProcessingMovement && playerData != null && playerData.IsRoll)
+            {
+                Debug.Log($"[Update] 玩家 {playerData.playerName} 按 Tab 结束回合");
+                ForceEndTurn();
+            }
+            else
+            {
+                Debug.Log($"[Update] 无法结束回合: canRollDice={canRollDice}, isMoving={isMoving}, isProcessingMovement={isProcessingMovement}, IsRoll={(playerData != null ? playerData.IsRoll.ToString() : "null")}");
+            }
+        }
     }
 
     public void ResetMoveFlag()
@@ -606,8 +677,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         canRollDice = true;
         isMoving = false;
         isProcessingMovement = false;
-        // ✅ 移除 isTurnEnded = false; 这一行
-        // isTurnEnded 只应该在 OnTurnStart() 中重置，不应该在回合结束流程中重置
+
     }
 
 
@@ -644,41 +714,47 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 photonView.RPC("RPC_SetInHell", RpcTarget.All, false);
             }
 
-            // 直接结束本回合，玩家无法行动
-            NetworkManager.Instance.NotifyTurnEnd();
+
+            if (photonView.IsMine)
+            {
+                // 地狱止步期间强制结束回合，玩家无法行动
+                ForceEndTurn();
+            }
             return;
         }
 
         if (!photonView.IsMine)
         {
-            Debug.LogWarning("[OnTurnStart] 不是本地玩家，忽略");
+
             return;
         }
-        Debug.Log($"[OnTurnStart] ==================== {playerData?.playerName} 的回合开始 ====================");
 
-        // 【修复】强制停止所有移动和事件协程
         StopAllCoroutines();
+
+        // 修复：回合切换时重置骰子状态，防止上一回合的残留状态阻塞当前回合
+        if (Dice.Instance != null)
+        {
+            Dice.Instance.ResetDiceState();
+        }
 
         // 重置所有移动相关标志
         canRollDice = true;
         isMoving = false;
-        isProcessingMovement = false; // 【修复】重置处理状态
+        isProcessingMovement = false;
         isCardEvent = false;
         hasDrawnCard = false;
         isDrawingDestiny = false;
         destinyResultReady = false;
-        needConfirmToEndTurn = true; // 默认需要确认
+        needConfirmToEndTurn = true;
         isTurnEnded = false;
 
         // 重置玩家数据中的回合标志
         if (playerData != null)
         {
-            playerData.IsRoll = true;
 
+            playerData.photonView.RPC("RPC_SetIsRoll", RpcTarget.All, true);
             playerData.canRollExtraDice = false;
         }
-
-
 
         // 确保所有面板关闭
         if (eventUI != null) eventUI.SetActive(false);
@@ -697,44 +773,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         // 刷新UI显示
         RefreshPlayerInfo();
         Debug.Log("[OnTurnStart] 玩家现在可以丢骰子了！");
+        //修复：记录回合开始
+        ActionLogManager.Log(playerData.playerName, ActionType.TurnStart,
+            "的回合开始了", 0, playerData.photonView.Owner.ActorNumber);
     }
 
-    /// <summary>
-    /// 【修复】根据骰子点数移动
-    /// </summary>
-    public void MoveByDice(int stepCount)
-    {
-        Debug.Log($"[MoveByDice] 玩家 {playerData.playerName} 开始移动，步数: {stepCount}");
-        // 新增：处理中招的步数翻倍效果
-        if (playerData.nextStepDouble)
-        {
-            Debug.Log($"[中招] 步数翻倍：原步数{stepCount} -> 新步数{stepCount * 2}");
-            stepCount = stepCount * 2;
-            // 翻倍后取消效果，只生效一次
-            playerData.photonView.RPC("RPC_SetNextStepDouble", RpcTarget.All, false);
-        }
-
-        if (isMoving || isProcessingMovement)
-        {
-            Debug.LogWarning($"[MoveByDice] 玩家 {playerData.playerName} 已经在移动中");
-            return;
-        }
-
-        if (!playerData.IsRoll)
-        {
-            Debug.LogError($"[MoveByDice] 玩家 {playerData.playerName} 不是当前回合，不能移动！");
-            return;
-        }
-
-        if (waypoints == null || waypoints.Length == 0)
-        {
-            Debug.LogError($"[MoveByDice] 玩家 {playerData.playerName} 路径点未初始化！");
-            return;
-        }
-
-        canRollDice = false;
-        StartCoroutine(MoveStepByStep(stepCount));
-    }
 
     /// <summary>
     /// 卡牌前进效果的RPC执行
@@ -744,10 +787,10 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     {
         if (photonView.IsMine)
         {
-            // 【修复】检查移动状态
+            //检查移动状态
             if (isMoving || isProcessingMovement)
             {
-                Debug.LogWarning("[RPC_ExecuteMoveForward] 正在移动中，忽略新的移动请求");
+
                 return;
             }
 
@@ -756,146 +799,40 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         }
     }
 
-    /// <summary>
-    /// 【修复】移动协程
-    /// </summary>
-    public IEnumerator MoveStepByStep(int steps)
-    {
-        Debug.Log($"[MoveStepByStep] 玩家 {playerData.playerName} 开始移动 {steps} 步");
 
-        isMoving = true;
-        isProcessingMovement = true;
-
-        for (int i = 0; i < steps; i++)
-        {
-            // 计算下一个点
-            currentPoint = (currentPoint + 1) % waypoints.Length;
-
-            if (currentPoint >= waypoints.Length)
-            {
-                Debug.LogError($"[MoveStepByStep] 当前点 {currentPoint} 超出范围，重置为0");
-                currentPoint = 0;
-            }
-
-            Vector3 targetPos = waypoints[currentPoint].position;
-
-            Debug.Log($"[MoveStepByStep] 第{i + 1}步，移动到点 {currentPoint}, 位置: {targetPos}");
-
-            //// 平滑移动到目标位置
-            //float elapsedTime = 0f;
-            //Vector3 startPos = transform.position;
-            //float moveTime = 0.5f; // 每步移动时间
-
-            //while (elapsedTime < moveTime)
-            //{
-            //    if (transform == null) yield break;
-
-            //    transform.position = Vector3.Lerp(startPos, targetPos, elapsedTime / moveTime);
-            //    elapsedTime += Time.deltaTime;
-            //    yield return null;
-            //}
-
-            //// 确保最终位置准确
-            //transform.position = targetPos;
-
-
-
-            float elapsedTime = 0f;
-            Vector3 startPos = transform.position;
-            float moveTime = 0.5f;
-            while (elapsedTime < moveTime)
-            {
-                if (transform == null) yield break;
-                elapsedTime += Time.deltaTime;
-                float t = elapsedTime / moveTime;
-                // 核心优化：三次方缓动，起步加速、到点减速，不再是生硬的匀速
-                float easedT = t * t * (3f - 2f * t);
-                transform.position = Vector3.Lerp(startPos, targetPos, easedT);
-
-                // 同步让相机也平滑跟随，不会生硬的跟着跳
-                if (mainCamera != null)
-                {
-                    Vector3 targetCamPos = transform.position + topCameraOffset;
-                    mainCamera.transform.position = Vector3.Lerp(
-                        mainCamera.transform.position,
-                        targetCamPos,
-                        easedT * cameraMoveSpeed * Time.deltaTime
-                    );
-                }
-                yield return null;
-            }
-            // 确保最终位置准确
-            transform.position = targetPos;
-            // 每到一个格子，播放弹跳反馈
-            yield return PlayBounceAnimation();
-            // 更新玩家数据
-            playerData.currentGridIndex = currentPoint;
-
-            // 同步位置给其他玩家
-            photonView.RPC("RPC_SyncPosition", RpcTarget.OthersBuffered, targetPos, currentPoint);
-
-            // 【修复】路过起点逻辑
-            if (currentPoint == 0 && i != steps - 1)
-            {
-                playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money + 1000);
-                Debug.Log($"[MoveStepByStep] 玩家 {playerData.playerName} 路过起点，获得1000元");
-            }
-
-            yield return new WaitForSeconds(0.1f);
-        }
-
-        isMoving = false;
-        isProcessingMovement = false;
-
-        Debug.Log($"[MoveStepByStep] 玩家 {playerData.playerName} 移动完成，当前点: {currentPoint}");
-
-        // 移动完成后执行格子事件
-        ExecuteGridEffect(currentPoint);
-
-        // 切换到背后视角
-        isSwitchingToBack = true;
-        isSwitchingToTop = false;
-    }
-    // 【修复】移除PunRPC标记，RPC不支持out参数
     void HandleBlackHole(out string title, out string desc)
     {
         // 初始化输出参数
         title = "黑洞事件";
         desc = "触发黑洞事件！你扣除1000元，其他所有玩家扣除500元！";
+        ActionLogManager.Log(playerData.playerName, ActionType.LoseMoney,
+            "触发黑洞事件，扣除1000元，其他玩家各扣500元", 1000, playerData.photonView.Owner.ActorNumber);
 
-        // ✅ 修复1：防御性检查 - 确保玩家数据有效
         if (playerData == null)
         {
-            Debug.LogWarning("[HandleBlackHole] playerData 为 null，跳过黑洞事件处理");
             return;
         }
 
-        // ✅ 修复2：防御性检查 - 确保玩家列表有效
         var allPlayers = PlayerData.GetAllPlayers();
         if (allPlayers == null)
         {
-            Debug.LogWarning("[HandleBlackHole] GetAllPlayers() 返回 null");
             return;
         }
 
         // 触发黑洞事件：所有基础地图中成员-500元，指定成员除外，他扣除1000元
         foreach (var p in allPlayers)
         {
-            // ✅ 修复3：多层防御性检查
             if (p == null) continue;
             if (p.photonView == null)
             {
-                Debug.LogWarning($"[HandleBlackHole] 玩家 {p.playerName} 的 photonView 为 null，跳过");
                 continue;
             }
             if (!p.gameObject.activeSelf)
             {
-                Debug.Log($"[HandleBlackHole] 玩家 {p.playerName} 已被淘汰，跳过");
                 continue;
             }
 
-            // ✅ 修复4：网络同步优化 - 只在本地玩家执行，避免重复RPC
-            // （因为 RPC_UpdateMoney 会同步到所有客户端，所以每个玩家只需要在自己的客户端执行一次）
+
             if (p == playerData)
             {
                 // 自己扣1000
@@ -913,17 +850,19 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     {
         // 触发违规事件，-2000元
         playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money - 2000);
+        ActionLogManager.Log(playerData.playerName, ActionType.LoseMoney,
+            "触发违规事件，扣除2000元！", 2000, playerData.photonView.Owner.ActorNumber);
         title = "违规事件";
         desc = "触发违规事件！扣除2000元！";
     }
 
     /// <summary>
-    /// 【修复】同步位置RPC
+    /// 同步位置RPC
     /// </summary>
     [PunRPC]
     public void RPC_SyncPosition(Vector3 pos, int gridIndex, PhotonMessageInfo info)
     {
-        // 【修复】确保所有客户端都更新位置
+        //确保所有客户端都更新位置
         if (photonView.Owner.ActorNumber == info.Sender.ActorNumber)
         {
             transform.position = pos;
@@ -933,9 +872,24 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 playerData = GetComponent<PlayerData>();
 
             playerData.currentGridIndex = gridIndex;
-
-            Debug.Log($"[RPC_SyncPosition] 更新玩家 {playerData?.playerName} 位置: {pos}");
         }
+    }
+
+
+    /// <summary>
+    /// 主机通知：骰子结果出来了，开始移动（修复非主机玩家不能移动的问题）
+    /// </summary>
+    [PunRPC]
+    public void RPC_NotifyDiceResult(int dicePoint)
+    {
+        // 只有目标玩家自己的客户端执行
+        if (!photonView.IsMine) return;
+
+        // 切换回玩家相机
+        SwitchBackToPlayerCamera();
+
+        // 开始移动
+        StartMoveByDicePoint(dicePoint);
     }
 
     /// <summary>
@@ -943,30 +897,21 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     /// </summary>
     IEnumerator MoveBackward(int steps)
     {
-        // 【修复】检查是否已经在移动
         if (isMoving || isProcessingMovement)
         {
-            Debug.LogWarning("[MoveBackward] 已经在移动中，忽略后退请求");
             yield break;
         }
 
         isMoving = true;
-        isProcessingMovement = true; // 【修复】标记正在处理移动
+        isProcessingMovement = true;
 
-        Debug.Log($"[MoveBackward] 开始后退 {steps} 步");
 
         for (int i = 0; i < steps; i++)
         {
             currentPoint = (currentPoint - 1 + waypoints.Length) % waypoints.Length;
             Vector3 targetPos = waypoints[currentPoint].position;
 
-            //while (Vector3.Distance(transform.position, targetPos) > 0.1f)
-            //{
-            //    transform.position = Vector3.MoveTowards(transform.position, targetPos, moveSpeed * Time.deltaTime);
-            //    yield return null;
-            //}
 
-            //transform.position = targetPos;
 
             Vector3 startPos = transform.position;
             float moveTime = 0.5f;
@@ -987,7 +932,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     mainCamera.transform.position = Vector3.Lerp(
                         mainCamera.transform.position,
                         targetCamPos,
-                        easedT * cameraMoveSpeed * Time.deltaTime
+                        cameraMoveSpeed * Time.deltaTime
                     );
                 }
                 yield return null;
@@ -1013,7 +958,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             ExecuteGridEffect(currentPoint);
         }
 
-        isProcessingMovement = false; // 【修复】标记移动处理完成
+        isProcessingMovement = false; //标记移动处理完成
     }
 
     void SmoothSwitchToBackCamera()
@@ -1097,44 +1042,39 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
 
     /// <summary>
-    /// 执行格子效果 - 【关键修复】统一处理回合结束逻辑
+    /// 执行格子效果，统一处理回合结束逻辑
     /// </summary>
     void ExecuteGridEffect(int gridIndex)
     {
-        Debug.Log($"[ExecuteGridEffect] 被调用，格子索引：{gridIndex}, isProcessingMovement:{isProcessingMovement}");
 
         if (!photonView.IsMine) return;
 
-        // 【修复】检查是否正在处理移动，避免重复触发
+
         if (isProcessingMovement)
         {
-            Debug.LogWarning("[ExecuteGridEffect] 正在处理移动中，延迟执行格子效果");
             StartCoroutine(DelayedExecuteGridEffect(gridIndex, 1.0f));
             return;
         }
 
-        // 应用生死有别效果
+        // 应用生死有别效果，如果是地狱的话，更需要判断玩家的钱是不是变成负数了
         ApplyLifeDeathEffect();
 
         if (MapManager.Instance == null)
         {
-            Debug.LogError("[ExecuteGridEffect] MapManager.Instance 为 null！");
             return;
         }
 
         if (MapManager.Instance.gridList == null || gridIndex >= MapManager.Instance.gridList.Count)
         {
-            Debug.LogError($"[ExecuteGridEffect] 格子数据错误");
             return;
         }
 
         currentGrid = MapManager.Instance.gridList[gridIndex];
-        Debug.Log($"[ExecuteGridEffect] 当前格子：{currentGrid.gridName}, 类型：{currentGrid.type}");
 
         currentGridState = GridState.Normal;
         isCardEvent = false;
         hasDrawnCard = false;
-        needConfirmToEndTurn = true; // 默认需要确认
+        needConfirmToEndTurn = true;
 
         string title = "";
         string desc = "";
@@ -1150,15 +1090,15 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             case GridType.GreatHouse:
             case GridType.ThatchedCottage:
                 HandlePropertyGrid(out title, out desc, out showActionButton);
+                EventHandler.CallUpdatePlayerUIEvent();
                 break;
             case GridType.Prison:
-                // 【关键修复】监狱直接结束回合，不需要确认
                 needConfirmToEndTurn = false;
                 playerData.photonView.RPC("RPC_SetIsRoll", RpcTarget.All, false);
                 title = "监狱";
                 desc = "坐牢，本回合结束！";
                 ShowEventUI(title, desc, false);
-                // 延迟后自动结束回合
+                // 延迟后强制结束回合（监狱自动结束，不能继续行动）
                 StartCoroutine(AutoEndTurnAfterDelay(2f));
                 return;
             case GridType.WelfareHome:
@@ -1170,6 +1110,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             case GridType.Normal:
                 title = "普通地块";
                 desc = "无特殊事件，安心休息。";
+                currentGridState = GridState.FirstAidKit;
                 break;
             case GridType.NiuMoEvent:
                 if (CheckBaiJinMianKeng())
@@ -1178,9 +1119,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     desc = "你的白金免坑卡抵消了后退效果！";
                     break;
                 }
-                // 【关键修复】去牛魔的 - 扣生命并后退
-                needConfirmToEndTurn = false; // 不需要确认，因为会触发后退
+
+                needConfirmToEndTurn = false;
                 playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, playerData.hp - 1);
+                ActionLogManager.Log(playerData.playerName, ActionType.LoseHp,
+                    "去牛魔的！失去1点生命并后退6格", 1, playerData.photonView.Owner.ActorNumber);
                 currentGridState = GridState.NiuMo;
                 title = "去牛魔的";
                 desc = "扣除1条生命，并后退6格！";
@@ -1197,11 +1140,13 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 {
                     HandleStopEvent(out title, out desc);
                 }
-                // 【关键修复】呵呵哒 - 后退3格
+
                 needConfirmToEndTurn = false;
                 currentGridState = GridState.HeHeDa;
                 title = "呵呵哒";
                 desc = "触发后退事件，后退3格！";
+                ActionLogManager.Log(playerData.playerName, ActionType.TriggerEvent,
+                    "触发呵呵哒，后退3格！", 0, playerData.photonView.Owner.ActorNumber);
                 ShowEventUI(title, desc, false);
                 StartCoroutine(MoveBackward(3));
                 return;
@@ -1209,22 +1154,28 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 HandleYunQiZhenHao(out title, out desc, out showActionButton);
                 break;
             case GridType.YueJin:
-                // 【关键修复】跃进 - 前进3格
+
                 needConfirmToEndTurn = false;
                 currentGridState = GridState.YueJin;
                 title = "跃进";
                 desc = "触发跃进事件，飞跃三格！";
+                ActionLogManager.Log(playerData.playerName, ActionType.TriggerEvent,
+                    "触发跃进，飞跃了三格！", 3, playerData.photonView.Owner.ActorNumber);
                 ShowEventUI(title, desc, false);
                 StartCoroutine(MoveStepByStep(3));
                 return;
             case GridType.FirstAidKit:
                 playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, playerData.hp + 1);
+                ActionLogManager.Log(playerData.playerName, ActionType.GainHp,
+                    "触发急救包，恢复了1点生命", 1, playerData.photonView.Owner.ActorNumber);
                 currentGridState = GridState.FirstAidKit;
                 title = "急救包";
                 desc = "触发急救包事件，回复1点生命！";
                 break;
             case GridType.FanBa:
                 playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, Mathf.Max(1, playerData.hp - 1));
+                ActionLogManager.Log(playerData.playerName, ActionType.LoseHp,
+                    "翻吧！付出1点生命准备抽卡", 1, playerData.photonView.Owner.ActorNumber);
                 isCardEvent = true;
                 hasDrawnCard = false;
                 currentGridState = GridState.FanBa;
@@ -1252,7 +1203,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 desc = "损失 1000 元！";
                 break;
             case GridType.HuoLuanDrawEvent:
-                // 【关键修复】霍乱翻卡 - 特殊处理
                 needConfirmToEndTurn = false;
                 playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, Mathf.Max(1, playerData.hp - 1));
                 RefreshPlayerInfo();
@@ -1267,53 +1217,60 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, playerData.hp - 1);
                 title = "陷阱";
                 desc = "触发陷阱，失去 1 点生命！";
+                ActionLogManager.Log(playerData.playerName, ActionType.LoseHp,
+                    "踩到陷阱，失去了1点生命值", 1, playerData.photonView.Owner.ActorNumber);
                 break;
             case GridType.HeavenMoney1000:
                 playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money + 1000);
                 title = "捡钱";
                 desc = "你捡到了 1000 元！";
+                //修复：记录获得金钱
+                ActionLogManager.Log(playerData.playerName, ActionType.GainMoney,
+                    "在天堂捡到了1000元！", 1000, playerData.photonView.Owner.ActorNumber);
                 break;
             case GridType.HeavenMoney50:
                 playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money + 50);
                 title = "小零钱";
                 desc = "你在地上发现 50 元。";
+                ActionLogManager.Log(playerData.playerName, ActionType.GainMoney,
+                    "捡到了50元零钱", 50, playerData.photonView.Owner.ActorNumber);
                 break;
             case GridType.HeavenHp1:
                 playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, playerData.hp + 1);
                 title = "生命药水";
                 desc = "你喝下生命药水，恢复 1 点生命！";
+                ActionLogManager.Log(playerData.playerName, ActionType.GainHp,
+                    "恢复了1点生命值", 1, playerData.photonView.Owner.ActorNumber);
                 break;
             case GridType.StopEvent:
                 HandleStopEvent(out title, out desc);
                 break;
-            //case GridType.NormalCardEvent:
-            //    HandleNormalCardEvent(out title, out desc, out showActionButton);
-            //    break;
+
             case GridType.CardEvent:
             case GridType.NormalCardEvent:
                 isCardEvent = true;
                 hasDrawnCard = false;
-                title = "普通道具翻卡事件";
-                desc = "立马获得一次普通翻卡，代价是选择扣除500元或一条生命";
-                showActionButton = false;
+
+                tileTitleText.text = "普通道具翻卡事件";
+                tileDescText.text = "立马获得一次普通翻卡，代价是选择扣除500元或一条生命";
+
                 eventUI.SetActive(true);
                 confirmButton.gameObject.SetActive(false);
+                actionButton.gameObject.SetActive(false);
 
-                // ✅ 修复：用孤儿院的按钮系统替代，保证一定能显示按钮
-                ClearOrphanageButtons(); // 先清理旧按钮
+                ClearOrphanageButtons();
 
-                // 强制用孤儿院的按钮预制体和容器，避免赋值问题
                 if (orphanageButtonContainer != null && orphanageButtonPrefab != null)
                 {
                     Debug.Log("[CardEvent] 正在生成翻卡选项按钮...");
 
-                    // 选项1：扣500元
-                    GameObject btn1 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    // 扣500元
+                    GameObject btn1 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text btn1Text = btn1.GetComponentInChildren<Text>();
                     if (btn1Text != null)
                     {
                         btn1Text.text = "扣除500元";
-                        btn1Text.color = Color.white; // 强制设置文字颜色，防止透明
+                        btn1Text.color = Color.white;
                     }
                     Button btn1Comp = btn1.GetComponent<Button>();
                     if (btn1Comp != null)
@@ -1325,10 +1282,10 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                             ProceedToDrawCard("已扣除500元");
                         });
                     }
-                    btn1.SetActive(true); // 强制激活按钮
+                    btn1.SetActive(true);
 
-                    // 选项2：扣1条命
-                    GameObject btn2 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    // 扣1条命
+                    GameObject btn2 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text btn2Text = btn2.GetComponentInChildren<Text>();
                     if (btn2Text != null)
                     {
@@ -1345,14 +1302,14 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                             ProceedToDrawCard("已扣除1条生命");
                         });
                     }
-                    btn2.SetActive(true); // 强制激活按钮
+                    btn2.SetActive(true);
 
                     Debug.Log("[CardEvent] 翻卡选项按钮生成完成！");
                 }
                 else
                 {
                     Debug.LogError("[CardEvent] 孤儿院按钮系统未赋值！请检查PlayerMovement组件的orphanageButtonPrefab和orphanageButtonContainer");
-                    // 兜底方案：直接显示确认按钮，默认扣500元
+
                     confirmButton.gameObject.SetActive(true);
                     confirmButton.GetComponentInChildren<Text>().text = "默认扣除500元";
                     confirmButton.onClick.RemoveAllListeners();
@@ -1361,6 +1318,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         ProceedToDrawCard("已扣除500元");
                     });
                 }
+
+                // 设为空，阻止switch结束后调用ShowEventUI
+                title = "";
+                desc = "";
+                showActionButton = false;
                 break;
             case GridType.DemonFeast:
                 HandleDemonFeast(out title, out desc);
@@ -1371,7 +1333,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             case GridType.BlackHole:
                 HandleBlackHole(out title, out desc);
                 break;
-            // 在你原来的格子事件处理的switch里加这个
+
             case GridType.GoodBrother:
                 currentGridState = GridState.ChoiceEvent;
                 needConfirmToEndTurn = true;
@@ -1383,23 +1345,23 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 eventUI.SetActive(true);
                 ClearDynamicButtons();
 
-                // 选项1：自己扛，扣750
-                GameObject btnSelf = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+
+                GameObject btnSelf = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                 Text textSelf = btnSelf.GetComponentInChildren<Text>();
                 textSelf.text = "自己扛 (-750)";
                 Button buttonSelf = btnSelf.GetComponent<Button>();
                 buttonSelf.onClick.AddListener(() =>
                 {
-                    // 扣自己750，同步所有客户端
+
                     playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money - 750);
                     ClearDynamicButtons();
                     eventUI.SetActive(false);
                     isProcessingMovement = false;
-                    NetworkManager.Instance.NotifyTurnEnd();
+                    EndTurnCleanup(); // 回合制：结束回合
                 });
 
-                // 选项2：坑兄弟，自己扣1200，兄弟扣350
-                GameObject btnBrother = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                //坑兄弟，自己扣1200，兄弟扣350
+                GameObject btnBrother = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                 Text textBrother = btnBrother.GetComponentInChildren<Text>();
                 textBrother.text = "坑兄弟 (-1200，他付350)";
                 Button buttonBrother = btnBrother.GetComponent<Button>();
@@ -1410,12 +1372,12 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 });
                 break;
 
-            // 新增：黑卡格子的事件
+            //黑卡格子的事件
             case GridType.BlackCardGrid:
                 needConfirmToEndTurn = true;
                 isProcessingMovement = true;
 
-                // 给玩家加一张黑卡到背包（同步所有客户端）
+                // 给玩家加一张黑卡到背包
                 CardData blackCard = CardManager.Instance.GetCardById(21);
                 playerData.photonView.RPC("RPC_AddCardToBackpack", RpcTarget.All, JsonUtility.ToJson(blackCard));
 
@@ -1429,10 +1391,10 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 confirmButton.onClick.AddListener(() => {
                     eventUI.SetActive(false);
                     isProcessingMovement = false;
-                    NetworkManager.Instance.NotifyTurnEnd();
+                    EndTurnCleanup(); // 回合制：结束回合
                 });
                 break;
-            // 新增：阎王帖格子事件
+            // 阎王帖格子事件
             case GridType.YanWangTieGrid:
                 needConfirmToEndTurn = true;
                 isProcessingMovement = true;
@@ -1451,10 +1413,10 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 confirmButton.onClick.AddListener(() => {
                     eventUI.SetActive(false);
                     isProcessingMovement = false;
-                    NetworkManager.Instance.NotifyTurnEnd();
+                    EndTurnCleanup(); // 回合制：结束回合
                 });
                 break;
-            // ========== 新增：牛逼的拆房子事件 ==========
+            // ========== 牛逼的拆房子事件 ==========
             case GridType.RecycleHomeEvent:
                 needConfirmToEndTurn = true;
                 isProcessingMovement = true;
@@ -1473,12 +1435,14 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 }
                 break;
 
-            // 新增：剥削事件格子
+            // 剥削事件格子
             case GridType.BoXueEvent:
                 needConfirmToEndTurn = true;
                 isProcessingMovement = true;
                 // 触发者自身扣除2000元
                 playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money - 2000);
+                ActionLogManager.Log(playerData.playerName, ActionType.LoseMoney,
+                    "触发剥削事件，扣除2000元", 2000, playerData.photonView.Owner.ActorNumber);
 
                 // 显示事件UI，弹出玩家选择
                 tileTitleText.text = "剥削事件";
@@ -1487,12 +1451,16 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 confirmButton.gameObject.SetActive(false);
                 ClearOrphanageButtons();
 
-                // 遍历所有其他玩家，创建选择按钮
+                // 遍历所有有效其他玩家，创建选择按钮（排除自己、已淘汰、null）
+                int myActor = playerData.photonView.Owner.ActorNumber;
                 foreach (var targetPlayer in PlayerData.GetAllPlayers())
                 {
-                    if (targetPlayer == playerData) continue; // 不能剥削自己
+                    if (targetPlayer == null) continue;
+                    if (!targetPlayer.gameObject.activeSelf) continue; // 过滤已淘汰玩家
+                    if (targetPlayer.photonView == null || targetPlayer.photonView.Owner == null) continue;
+                    if (targetPlayer.photonView.Owner.ActorNumber == myActor) continue; // 不能剥削自己
 
-                    GameObject btn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    GameObject btn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text btnText = btn.GetComponentInChildren<Text>();
                     btnText.text = $"剥削 {targetPlayer.playerName} (-1000)";
                     Button targetBtn = btn.GetComponent<Button>();
@@ -1501,24 +1469,33 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     PlayerData capturedTarget = targetPlayer;
                     targetBtn.onClick.AddListener(() =>
                     {
+                        // 防护：目标玩家可能已被淘汰或离线
+                        if (capturedTarget == null || capturedTarget.photonView == null) return;
+
                         // 扣除目标玩家1000元给银行
                         capturedTarget.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, capturedTarget.money - 1000);
+
+                        // 记录被剥削者的历史日志
+                        ActionLogManager.Log(capturedTarget.playerName, ActionType.LoseMoney,
+                            $"被 {playerData.playerName} 剥削，扣除1000元", 1000, capturedTarget.photonView.Owner.ActorNumber);
 
                         // 清理UI，结束回合
                         ClearOrphanageButtons();
                         eventUI.SetActive(false);
                         isProcessingMovement = false;
-                        NetworkManager.Instance.NotifyTurnEnd();
+                        EndTurnCleanup(); // 回合制：结束回合
                     });
                 }
                 break;
 
-            // 新增：破财不消灾事件格子
+            // 破财不消灾事件格子
             case GridType.PoCaiEvent:
                 // 设置剩余触发次数为2
                 playerData.photonView.RPC("RPC_SetBreakFortuneTimes", RpcTarget.All, 2);
+                ActionLogManager.Log(playerData.playerName, ActionType.LoseMoney,
+                    "破财不消灾！接下来2次收取过路费时，利息翻倍并扣除1点生命");
                 title = "破财不消灾";
-                desc = "触发破财不消灾事件！接下来2次收取收益时，利息将翻倍，并且你将扣除1点生命！";
+                desc = "触发破财不消灾事件！接下来2次其他玩家走到你的房产时，他们支付的过路费利息将翻倍，但你每次会扣除1点生命！";
                 break;
 
             case GridType.QiongSuanEvent:
@@ -1532,7 +1509,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     confirmButton.gameObject.SetActive(false);
                     ClearOrphanageButtons();
 
-                    GameObject btn1 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    GameObject btn1 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text text1 = btn1.GetComponentInChildren<Text>();
                     text1.text = "扣钱 -1000元";
                     Button button1 = btn1.GetComponent<Button>();
@@ -1544,21 +1521,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         }
                         ClearOrphanageButtons();
 
-                        // 核心判断：如果是在地狱违规分支，选完就跳到普通地图16号
-                        if (MapManager.Instance.currentMapType == MapType.HellViolation)
-                        {
-                            StartCoroutine(JumpToNormalGrid16());
-                        }
-                        else
-                        {
-                            // 普通地图的穷酸事件，还是你原来的逻辑
-                            eventUI.SetActive(false);
-                            isProcessingMovement = false;
-                            NetworkManager.Instance.NotifyTurnEnd();
-                        }
+                        // 穷酸事件后传送到普通地图21号格子
+                        StartCoroutine(JumpToNormalGrid21());
                     });
 
-                    GameObject btn2 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    GameObject btn2 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text text2 = btn2.GetComponentInChildren<Text>();
                     text2.text = "扣钱+生命 -200元、-1生命";
                     Button button2 = btn2.GetComponent<Button>();
@@ -1571,22 +1538,12 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         }
                         ClearOrphanageButtons();
 
-                        // 核心判断：如果是在地狱违规分支，选完就跳到普通地图16号
-                        if (MapManager.Instance.currentMapType == MapType.HellViolation)
-                        {
-                            StartCoroutine(JumpToNormalGrid16());
-                        }
-                        else
-                        {
-                            // 普通地图的穷酸事件，还是你原来的逻辑
-                            eventUI.SetActive(false);
-                            isProcessingMovement = false;
-                            NetworkManager.Instance.NotifyTurnEnd();
-                        }
+                        // 穷酸事件后传送到普通地图21号格子
+                        StartCoroutine(JumpToNormalGrid21());
                     });
                 }
                 break;
-            // 新增：地狱止步事件
+            // 地狱止步事件
             case GridType.HellStopEvent:
                 needConfirmToEndTurn = true;
                 isProcessingMovement = true;
@@ -1600,36 +1557,35 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 tileTitleText.text = "地狱止步";
                 tileDescText.text = "触发地狱止步事件！你将停留2回合，期间触发生死有别效果（每回合扣100元）";
                 eventUI.SetActive(true);
+                confirmButton.gameObject.SetActive(true); //修复：确保确认按钮可见
 
-                // 确认后结束本回合
+                // 确认后强制结束回合（止步期间不能继续行动）
                 confirmButton.onClick.RemoveAllListeners();
                 confirmButton.onClick.AddListener(() => {
                     eventUI.SetActive(false);
                     isProcessingMovement = false;
-                    NetworkManager.Instance.NotifyTurnEnd();
+                    ForceEndTurn();
                 });
                 break;
 
             // 天降甘霖：全体成员+2血
             case GridType.TianJiangGanLinEvent:
                 {
-                    // 因为MoveStepByStep只会在最终停下的格子执行ExecuteGridEffect
-                    // 所以能走到这里，说明玩家已经停在天降甘露格子上了
-                    // （如果只是经过，不会触发这个方法）
 
-                    // 1. 原有逻辑：全体加2血
+                    // 全体加2血
                     foreach (var p in PlayerData.GetAllPlayers())
                     {
                         if (p == null) continue;
                         p.photonView.RPC("RPC_UpdateHp", RpcTarget.All, p.hp + 2);
                     }
 
-                    // 2. 停在这个格子，切换到捡钱分支
+                    //停在这个格子，切换到捡钱分支
                     waypoints = heavenPickBranchWaypoints;
+                    isInHeaven = true; //修复：进入天堂分支时设置标志
                     // 同步切换地图数据，这样格子数据才能和路径点匹配
                     MapManager.Instance.SwitchMap(MapType.HeavenPickBranch, currentPoint);
 
-                    // 3. 移动到捡钱分支的下一个格子
+                    // 移动到捡钱分支的下一个格子
                     currentPoint = 1;
                     if (waypoints != null && waypoints.Length > currentPoint)
                     {
@@ -1648,13 +1604,13 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     needConfirmToEndTurn = true;
                     isProcessingMovement = true;
 
-                    tileTitleText.text = "幸运选择";
-                    tileDescText.text = "你触发了天堂增益事件，请选择奖励：";
+                    tileTitleText.text = "天堂二选一";
+                    tileDescText.text = "你触发了天堂增益事件，请选择奖励：选择后将回到普通地图的呵呵哒格子！";
                     eventUI.SetActive(true);
                     confirmButton.gameObject.SetActive(false);
                     ClearOrphanageButtons();
 
-                    GameObject btn1 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    GameObject btn1 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text text1 = btn1.GetComponentInChildren<Text>();
                     text1.text = "领取 +1000元";
                     Button button1 = btn1.GetComponent<Button>();
@@ -1663,11 +1619,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money + 1000);
                         ClearOrphanageButtons();
                         eventUI.SetActive(false);
-                        isProcessingMovement = false;
-                        NetworkManager.Instance.NotifyTurnEnd();
+                        // 传送回普通地图呵呵哒格子（ID 19）
+                        StartCoroutine(TeleportToNormalMap(19, "天堂"));
                     });
 
-                    GameObject btn2 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    GameObject btn2 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text text2 = btn2.GetComponentInChildren<Text>();
                     text2.text = "领取 +500元、+1生命";
                     Button button2 = btn2.GetComponent<Button>();
@@ -1677,8 +1633,8 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, playerData.hp + 1);
                         ClearOrphanageButtons();
                         eventUI.SetActive(false);
-                        isProcessingMovement = false;
-                        NetworkManager.Instance.NotifyTurnEnd();
+                        // 传送回普通地图呵呵哒格子（ID 19）
+                        StartCoroutine(TeleportToNormalMap(19, "天堂"));
                     });
                 }
                 break;
@@ -1716,7 +1672,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     {
                         if (targetPlayer == playerData) continue; // 不能给自己发
 
-                        GameObject btn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                        GameObject btn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                         Text btnText = btn.GetComponentInChildren<Text>();
                         btnText.text = $"给 {targetPlayer.playerName} 发红包 (+500)";
                         Button targetBtn = btn.GetComponent<Button>();
@@ -1732,7 +1688,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                             ClearOrphanageButtons();
                             eventUI.SetActive(false);
                             isProcessingMovement = false;
-                            NetworkManager.Instance.NotifyTurnEnd();
+                            EndTurnCleanup(); // 回合制：结束回合
                         });
                     }
                 }
@@ -1806,7 +1762,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     ClearOrphanageButtons();
 
                     // 选项1：直接获得750元
-                    GameObject btn1 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    GameObject btn1 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text text1 = btn1.GetComponentInChildren<Text>();
                     text1.text = "直接领取 750元";
                     Button button1 = btn1.GetComponent<Button>();
@@ -1816,11 +1772,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         ClearOrphanageButtons();
                         eventUI.SetActive(false);
                         isProcessingMovement = false;
-                        NetworkManager.Instance.NotifyTurnEnd();
+                        EndTurnCleanup(); // 回合制：结束回合
                     });
 
                     // 选项2：获得1200元，然后选一个玩家发600
-                    GameObject btn2 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    GameObject btn2 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text text2 = btn2.GetComponentInChildren<Text>();
                     text2.text = "领取1200元，给其他玩家发600元";
                     Button button2 = btn2.GetComponent<Button>();
@@ -1838,7 +1794,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         {
                             if (targetPlayer == playerData) continue;
 
-                            GameObject btn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                            GameObject btn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                             Text btnText = btn.GetComponentInChildren<Text>();
                             btnText.text = $"给 {targetPlayer.playerName} 发600元";
                             Button targetBtn = btn.GetComponent<Button>();
@@ -1852,7 +1808,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                                 ClearOrphanageButtons();
                                 eventUI.SetActive(false);
                                 isProcessingMovement = false;
-                                NetworkManager.Instance.NotifyTurnEnd();
+                                EndTurnCleanup(); // 回合制：结束回合
                             });
                         }
                     });
@@ -1864,16 +1820,24 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     needConfirmToEndTurn = true;
                     isProcessingMovement = true;
                     eventUI.SetActive(true);
+
                     if (heavenHouseOwner != null && heavenHouseRemainingTurns > 0)
                     {
                         // 已经有占领者了
                         if (playerData != heavenHouseOwner)
                         {
                             // 其他玩家踩到，给占领者加1000，经过者扣1000
-                            heavenHouseOwner.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, heavenHouseOwner.money + 1000);
-                            playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money - 1000); // 新增：经过者扣1000
+                            //添加 photonView 的 null 检查
+                            if (heavenHouseOwner.photonView != null)
+                            {
+                                heavenHouseOwner.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, heavenHouseOwner.money + 1000);
+                            }
+                            if (playerData.photonView != null)
+                            {
+                                playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money - 1000);
+                            }
                             tileTitleText.text = "天堂小屋";
-                            tileDescText.text = $"这个小屋被{heavenHouseOwner.playerName}占领了，你支付了1000元过路费！";
+                            tileDescText.text = $"这个小屋被{heavenHouseOwner?.playerName}占领了，你支付了1000元过路费！";
                         }
                         else
                         {
@@ -1889,12 +1853,12 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         tileTitleText.text = "天堂小屋";
                         tileDescText.text = "你占领了天堂小屋！接下来2回合，其他玩家踩到这里你都会收到1000元！";
                     }
-                    confirmButton.onClick.RemoveAllListeners();
-                    confirmButton.onClick.AddListener(() => {
-                        eventUI.SetActive(false);
-                        isProcessingMovement = false;
-                        NetworkManager.Instance.NotifyTurnEnd();
-                    });
+
+                    // 使用统一的 ShowEventUI 来确保 confirmButton 的监听器正确设置
+                    title = "天堂小屋";
+                    desc = tileDescText.text;
+                    showActionButton = false;
+                    ShowEventUI(title, desc, showActionButton);
                 }
                 break;
 
@@ -1915,56 +1879,31 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     // 显示提示，不会再空白了
                     title = "顶级翻卡";
                     desc = "你恢复了1点生命！获得了无伤翻卡能力：下一次翻卡将无视所有debuff，不会受到任何伤害！";
+                    ActionLogManager.Log(playerData.playerName, ActionType.GainHp,
+                        "顶级翻卡恢复了1点生命，获得无伤翻卡Buff", 1, playerData.photonView.Owner.ActorNumber);
 
                     // 确认按钮的逻辑
                     eventUI.SetActive(true);
+                    confirmButton.gameObject.SetActive(true); //修复：确保确认按钮可见
                     confirmButton.onClick.RemoveAllListeners();
                     confirmButton.onClick.AddListener(() => {
                         eventUI.SetActive(false);
                         isProcessingMovement = false;
-                        NetworkManager.Instance.NotifyTurnEnd();
+                        EndTurnCleanup(); // 回合制：结束回合
                     });
                 }
                 break;
 
             case GridType.DiceRedPacketEvent:
                 {
-                    needConfirmToEndTurn = true;
-                    isProcessingMovement = true;
-
-                    // 1. 触发格子的玩家，立即恢复1点生命值
-                    playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, playerData.hp + 1);
-
-                    // 2. 由主机统一处理所有玩家的摇骰子，保证多人同步
-                    if (PhotonNetwork.IsMasterClient)
+                    // 请求主机统一处理骰子红包（摇骰子、发钱、+1血、同步结果）
+                    // 修复：原来只在主机走到格子时才执行，非主机触发时所有人拿不到钱
+                    if (NetworkManager.Instance != null && NetworkManager.Instance.photonView != null)
                     {
-                        // 遍历所有在线玩家，每个玩家都摇两次骰子
-                        foreach (var targetPlayer in PlayerData.GetAllPlayers())
-                        {
-                            if (targetPlayer == null) continue;
-
-                            // 每个玩家摇两次1-6的骰子
-                            int dicePoint1 = Random.Range(1, 7);
-                            int dicePoint2 = Random.Range(1, 7);
-                            int totalPoint = dicePoint1 + dicePoint2;
-                            int rewardMoney = totalPoint * 100; // 总数×100的金钱奖励
-
-                            // 给对应玩家发放奖励，同步所有客户端
-                            targetPlayer.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, targetPlayer.money + rewardMoney);
-                        }
+                        NetworkManager.Instance.photonView.RPC("RPC_RequestDiceRedPacket",
+                            RpcTarget.MasterClient,
+                            playerData.photonView.Owner.ActorNumber);
                     }
-
-                    // 3. 显示事件提示
-                    tileTitleText.text = "骰子红包";
-                    tileDescText.text = "红包生效！所有玩家都摇了两次骰子，每个人都获得了自己骰子总数×100的金钱！你额外恢复了1点生命值！";
-
-                    eventUI.SetActive(true);
-                    confirmButton.onClick.RemoveAllListeners();
-                    confirmButton.onClick.AddListener(() => {
-                        eventUI.SetActive(false);
-                        isProcessingMovement = false;
-                        NetworkManager.Instance.NotifyTurnEnd();
-                    });
                 }
                 break;
 
@@ -1973,29 +1912,29 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     needConfirmToEndTurn = true;
                     isProcessingMovement = true;
 
-                    // 给玩家添加天神卡到背包，自动同步所有客户端
+                    //给玩家添加天神卡到背包
                     CardData tianShenCard = CardManager.Instance.GetCardById(23);
                     playerData.photonView.RPC("RPC_AddCardToBackpack", RpcTarget.All, JsonUtility.ToJson(tianShenCard));
 
-                    // 显示事件提示
                     tileTitleText.text = "获得天神卡！";
                     tileDescText.text = "你获得了天神道具卡！这张卡可以存入背包，随时点击使用：使用时可选择，要么自己跳过一次地狱，要么让任意玩家跳过一次天堂！";
 
                     eventUI.SetActive(true);
+                    confirmButton.gameObject.SetActive(true); //修复：确保确认按钮可见
                     confirmButton.onClick.RemoveAllListeners();
                     confirmButton.onClick.AddListener(() => {
                         eventUI.SetActive(false);
                         isProcessingMovement = false;
-                        NetworkManager.Instance.NotifyTurnEnd();
+                        EndTurnCleanup();
                     });
                 }
                 break;
 
-            // 新增：白金免坑卡格子事件
+            // 白金免坑卡格子事件
             case GridType.BaiJinMianKengGrid:
                 needConfirmToEndTurn = true;
                 isProcessingMovement = true;
-                // 给玩家加白金免坑卡到背包，同步所有客户端
+                //给玩家加白金免坑卡到背包，同步所有客户端
                 CardData mianKengCard = CardManager.Instance.GetCardById(24);
                 if (mianKengCard != null)
                 {
@@ -2004,74 +1943,32 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 // 显示提示
                 tileTitleText.text = "获得白金免坑卡！";
                 tileDescText.text = "你获得了白金免坑卡！使用它可以抵挡2次止步倒退效果~";
+                ActionLogManager.Log(playerData.playerName, ActionType.GetCard,
+                    "获得了【白金免坑卡】", 0, playerData.photonView.Owner.ActorNumber);
                 eventUI.SetActive(true);
+                confirmButton.gameObject.SetActive(true); //修复：确保确认按钮可见
                 // 确认后结束回合
                 confirmButton.onClick.RemoveAllListeners();
                 confirmButton.onClick.AddListener(() => {
                     eventUI.SetActive(false);
                     isProcessingMovement = false;
-                    NetworkManager.Instance.NotifyTurnEnd();
+                    EndTurnCleanup(); // 回合制：结束回合
                 });
                 break;
 
-            // 新增：舍己为人大红包格子
+            // 舍己为人大红包格子
             case GridType.SheJiWeiRenGrid:
-                needConfirmToEndTurn = true;
-                isProcessingMovement = true;
-
-                // 1. 自己先获得2000元
-                playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money + 2000);
-
-                // 2. 主机生成骰子点数（保证所有客户端同步）
-                int shejiDicePoint = 1;
-                if (PhotonNetwork.IsMasterClient)
                 {
-                    shejiDicePoint = Random.Range(1, 7); // 1-6的骰子点数
-                }
-
-                // 3. 收集其他玩家
-                List<PlayerData> otherPlayers = new List<PlayerData>();
-                foreach (var p in PlayerData.GetAllPlayers())
-                {
-                    if (p != null && p != playerData)
+                    // 请求主机统一处理舍己为人大红包（摇骰子、发钱、同步结果）
+                    if (NetworkManager.Instance != null && NetworkManager.Instance.photonView != null)
                     {
-                        otherPlayers.Add(p);
+                        NetworkManager.Instance.photonView.RPC("RPC_RequestSheJiWeiRen",
+                            RpcTarget.MasterClient,
+                            playerData.photonView.Owner.ActorNumber);
                     }
                 }
-
-                // 4. 根据玩家数量分钱
-                string giveDesc = "";
-                if (otherPlayers.Count >= 2)
-                {
-                    // 玩家足够，分给前2名玩家
-                    int giveMoney = shejiDicePoint * 100;
-                    otherPlayers[0].photonView.RPC("RPC_UpdateMoney", RpcTarget.All, otherPlayers[0].money + giveMoney);
-                    otherPlayers[1].photonView.RPC("RPC_UpdateMoney", RpcTarget.All, otherPlayers[1].money + giveMoney);
-                    giveDesc = $"给 {otherPlayers[0].playerName}、{otherPlayers[1].playerName} 各 {giveMoney} 元";
-                }
-                else if (otherPlayers.Count == 1)
-                {
-                    // 玩家不足，只分给剩下的1名玩家
-                    int giveMoney = shejiDicePoint * 100;
-                    otherPlayers[0].photonView.RPC("RPC_UpdateMoney", RpcTarget.All, otherPlayers[0].money + giveMoney);
-                    giveDesc = $"给 {otherPlayers[0].playerName} {giveMoney} 元";
-                }
-
-                // 5. 显示提示UI
-                tileTitleText.text = "舍己为人大红包";
-                tileDescText.text = $"你获得了2000元！{giveDesc}";
-                eventUI.SetActive(true);
-
-                // 6. 确认后结束回合
-                confirmButton.onClick.RemoveAllListeners();
-                confirmButton.onClick.AddListener(() => {
-                    eventUI.SetActive(false);
-                    isProcessingMovement = false;
-                    NetworkManager.Instance.NotifyTurnEnd();
-                });
                 break;
 
-            // ========== 新增：两个新格子的处理 ==========
             // 飞跃事件：飞跃三格
             case GridType.FeiYueEvent:
                 {
@@ -2096,27 +1993,61 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     eventUI.SetActive(true);
                     confirmButton.gameObject.SetActive(false);
                     ClearOrphanageButtons();
-                    // 遍历所有其他玩家，创建选择按钮
-                    foreach (var targetPlayer in PlayerData.GetAllPlayers())
+
+                    // 收集所有有效其他玩家（排除自己、已淘汰、null）
+                    int myActorNumber = playerData.photonView.Owner.ActorNumber;
+                    List<PlayerData> validTargets = new List<PlayerData>();
+                    foreach (var p in PlayerData.GetAllPlayers())
                     {
-                        if (targetPlayer == playerData) continue; // 不能给自己
-                        GameObject btn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
-                        Text btnText = btn.GetComponentInChildren<Text>();
-                        btnText.text = $"赠予 {targetPlayer.playerName} 1000元";
-                        Button targetBtn = btn.GetComponent<Button>();
-                        // 闭包捕获变量
-                        PlayerData capturedTarget = targetPlayer;
-                        targetBtn.onClick.AddListener(() =>
+                        if (p == null) continue;
+                        if (!p.gameObject.activeSelf) continue; // 已淘汰玩家不参与
+                        if (p.photonView == null || p.photonView.Owner == null) continue;
+                        if (p.photonView.Owner.ActorNumber == myActorNumber) continue; // 排除自己
+                        validTargets.Add(p);
+                    }
+
+                    // 根据实际有效玩家数量生成按钮
+                    if (validTargets.Count == 0)
+                    {
+                        // 没有其他有效玩家，直接结束
+                        tileDescText.text = "你获得了1000元！当前没有其他玩家可以赠予。";
+                        confirmButton.gameObject.SetActive(true);
+                        confirmButton.onClick.RemoveAllListeners();
+                        confirmButton.onClick.AddListener(() =>
                         {
-                            // 给选中的玩家加1000元
-                            capturedTarget.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, capturedTarget.money + 1000);
-                            // 清理UI，结束回合
-                            ClearOrphanageButtons();
                             eventUI.SetActive(false);
                             isProcessingMovement = false;
-                            NetworkManager.Instance.NotifyTurnEnd();
+                            EndTurnCleanup();
                         });
                     }
+                    else
+                    {
+                        foreach (var targetPlayer in validTargets)
+                        {
+                            GameObject btn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
+                            Text btnText = btn.GetComponentInChildren<Text>();
+                            btnText.text = $"赠予 {targetPlayer.playerName} 1000元";
+                            Button targetBtn = btn.GetComponent<Button>();
+
+                            PlayerData capturedTarget = targetPlayer;
+                            targetBtn.onClick.AddListener(() =>
+                            {
+                                // 防护：目标玩家可能已被淘汰
+                                if (capturedTarget != null && capturedTarget.photonView != null)
+                                {
+                                    capturedTarget.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, capturedTarget.money + 1000);
+                                }
+                                // 清理UI，结束回合
+                                ClearOrphanageButtons();
+                                eventUI.SetActive(false);
+                                isProcessingMovement = false;
+                                EndTurnCleanup();
+                            });
+                        }
+                    }
+                    // 自己管理UI，阻止switch结束后调用ShowEventUI覆盖按钮
+                    title = "";
+                    desc = "";
                 }
                 break;
 
@@ -2142,8 +2073,26 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                         sb.Append($"{player.photonView.Owner.NickName} 摇出{dicePoint}点，获得{reward}元！\n");
                     }
 
-                    title = "中奖";
-                    desc = sb.ToString().Trim();
+                    sb.Append("\n🎯 点击确认将回到普通地图的大富翁格子！");
+
+                    // 自己管理UI和传送，跳过默认的 ShowEventUI
+                    tileTitleText.text = "🎉 中奖";
+                    tileDescText.text = sb.ToString();
+                    eventUI.SetActive(true);
+                    confirmButton.gameObject.SetActive(true);
+                    confirmButton.GetComponentInChildren<Text>().text = "确认";
+                    confirmButton.onClick.RemoveAllListeners();
+                    confirmButton.onClick.AddListener(() =>
+                    {
+                        eventUI.SetActive(false);
+                        // 传送回普通地图大富翁格子（ID 22）
+                        StartCoroutine(TeleportToNormalMap(22, "天堂"));
+                    });
+                    // 清空 title，阻止 switch 结束后调用默认的 ShowEventUI
+                    title = "";
+                    desc = "";
+                    needConfirmToEndTurn = true;
+                    isProcessingMovement = true;
                 }
                 break;
 
@@ -2158,13 +2107,16 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
                     tileTitleText.text = "获得黑金卡";
                     tileDescText.text = "你获得了【黑金卡】，已存入背包，可随时使用！";
+                    ActionLogManager.Log(playerData.playerName, ActionType.GetCard,
+                        "获得了【黑金卡】", 0, playerData.photonView.Owner.ActorNumber);
                     eventUI.SetActive(true);
+                    confirmButton.gameObject.SetActive(true); //修复：确保确认按钮可见
 
                     confirmButton.onClick.RemoveAllListeners();
                     confirmButton.onClick.AddListener(() => {
                         eventUI.SetActive(false);
                         isProcessingMovement = false;
-                        NetworkManager.Instance.NotifyTurnEnd();
+                        EndTurnCleanup(); // 回合制：结束回合
                     });
                 }
                 break;
@@ -2189,7 +2141,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     ClearOrphanageButtons();
 
                     // 第一个选择：自己拿750
-                    GameObject btn1 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    GameObject btn1 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text text1 = btn1.GetComponentInChildren<Text>();
                     text1.text = "自己独拿750";
                     Button button1 = btn1.GetComponent<Button>();
@@ -2210,7 +2162,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     });
 
                     // 第二个选择：分600给所有人
-                    GameObject btn2 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    GameObject btn2 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     Text text2 = btn2.GetComponentInChildren<Text>();
                     text2.text = "分600给所有人";
                     Button button2 = btn2.GetComponent<Button>();
@@ -2237,8 +2189,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
         playerData.CheckMoney();
         playerData.CheckHp();
-        // 修复：只有当存在默认的事件标题时，才执行默认的UI显示
-        // 如果标题为空，说明当前格子已经自定义处理了UI，无需重复执行
+
         if (!string.IsNullOrEmpty(title))
         {
             ShowEventUI(title, desc, showActionButton);
@@ -2246,7 +2197,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         RefreshPlayerInfo();
     }
 
-    // 【修复】延迟执行格子效果的方法
     IEnumerator DelayedExecuteGridEffect(int gridIndex, float delay)
     {
         yield return new WaitForSeconds(delay);
@@ -2264,22 +2214,36 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, playerData.hp + 1);
         title = "起点（到达）";
         desc = "刚好停在起点，获得 1 条生命！";
+        currentGridState = GridState.FirstAidKit;
     }
 
     void HandlePropertyGrid(out string title, out string desc, out bool showActionButton)
     {
         showActionButton = false;
-        title = "";  // 默认空，防止后续ShowEventUI覆盖
+        title = "";
         desc = "";
 
-        // 【关键修复】遍历所有玩家，找到这个格子的真正所有者
+        // 修复：使用静态字典辅助查找owner，解决跨场景（天堂/地狱）时FindObjectsOfType找不到的问题
         PlayerData owner = null;
         foreach (var p in PlayerData.GetAllPlayers())
         {
-            if (p.ownedPropertyIds.Contains(currentGrid.id))
+            if (p != null && p.ownedPropertyIds.Contains(currentGrid.id))
             {
                 owner = p;
                 break;
+            }
+        }
+        // 如果本地场景找不到owner（可能在天堂/地狱），通过静态字典查找
+        if (owner == null)
+        {
+            foreach (Player photonPlayer in PhotonNetwork.PlayerList)
+            {
+                PlayerData pd = PlayerData.GetPlayerByActorNumber(photonPlayer.ActorNumber);
+                if (pd != null && pd.ownedPropertyIds.Contains(currentGrid.id))
+                {
+                    owner = pd;
+                    break;
+                }
             }
         }
 
@@ -2302,31 +2266,38 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         }
         else
         {
-            // ✅ 别人的格子！弹出两个选择：交利息 或者 强占
-            currentGridState = GridState.PropertyChoice;  // ✅ 使用独立的状态！
+            currentGridState = GridState.PropertyChoice;
 
             isProcessingMovement = true;
             eventUI.SetActive(true);
             confirmButton.gameObject.SetActive(false);
             ClearOrphanageButtons();
 
+            // 修复：关闭可能遮挡按钮的面板（cardDrawPanel/destinyDrawPanel是canvas的直接子对象，
+            // 不是eventUI的子对象。如果之前的事件激活了它们且未被关闭，会遮挡eventUI及其按钮）
+            if (cardDrawPanel != null) cardDrawPanel.SetActive(false);
+            if (destinyDrawPanel != null) destinyDrawPanel.SetActive(false);
+
             // 设置UI文本
             tileTitleText.text = $"{currentGrid.gridName}（{owner.playerName}的地）";
             tileDescText.text = $"路过他人地产，请选择：\n- 交过路费：-{currentGrid.interest}\n- 强占此地：-{currentGrid.seizePrice}";
 
             // 第一个按钮：交过路费
-            GameObject btn1 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+            GameObject btn1 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
             Button payBtn = btn1.GetComponent<Button>();
+            payBtn.interactable = true; // 确保按钮可交互
             payBtn.GetComponentInChildren<Text>().text = $"交过路费 {currentGrid.interest}";
+            payBtn.onClick.RemoveAllListeners();
             payBtn.onClick.AddListener(() => OnPayInterestClick(owner));
 
             // 第二个按钮：强占
-            GameObject btn2 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+            GameObject btn2 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
             Button seizeBtn = btn2.GetComponent<Button>();
+            seizeBtn.interactable = true; // 确保按钮可交互
             seizeBtn.GetComponentInChildren<Text>().text = $"强占 {currentGrid.seizePrice}";
+            seizeBtn.onClick.RemoveAllListeners();
             seizeBtn.onClick.AddListener(() => OnSeizePropertyClick(owner));
 
-            // ✅ 关键：title 设为空，防止后续 ShowEventUI 覆盖我们的UI
             title = "";
             desc = "";
             showActionButton = false;
@@ -2338,19 +2309,22 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     {
         if (playerData == null || owner == null) return;
         int interest = currentGrid.interest;
-        // 新增：处理破财不消灾效果
-        if (owner.breakFortuneRemainingTimes > 0)
+
+        // 破财不消灾效果：收取过路费时利息翻倍，所有者扣除1点生命
+        if (owner != null && owner.photonView != null && owner.breakFortuneRemainingTimes > 0)
         {
+            owner.breakFortuneRemainingTimes--;
             // 利息翻倍
             interest = interest * 2;
-            // 所有者扣除1点生命
+            // 所有者（触发者）扣除1点生命
             owner.photonView.RPC("RPC_UpdateHp", RpcTarget.All, owner.hp - 1);
-            Debug.Log($"[破财不消灾] 玩家 {owner.playerName} 触发效果，利息翻倍，剩余次数：{owner.breakFortuneRemainingTimes - 1}");
+            // 记录扣血日志
+            ActionLogManager.Log(owner.playerName, ActionType.LoseHp,
+                $"破财不消灾生效！收取过路费时扣除1点生命", 1, owner.photonView.Owner.ActorNumber);
         }
-        // 黑金卡免租（修复：支持2次免租）
+        // 黑金卡免租
         if (playerData.buffs.Contains(BuffType.BlackGoldFreeRent))
         {
-            Debug.Log("黑金卡生效：本次免交租！");
             // 减少免租次数，而非直接移除Buff
             playerData.blackGoldFreeRentRemainingTimes--;
             if (playerData.blackGoldFreeRentRemainingTimes <= 0)
@@ -2362,22 +2336,26 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 playerData.photonView.RPC("RPC_SetBlackGoldFreeRentTimes", RpcTarget.All, playerData.blackGoldFreeRentRemainingTimes);
             }
             eventUI.SetActive(false);
-            NetworkManager.Instance.NotifyTurnEnd();
+            EndTurnCleanup(); // 回合制：结束回合
             return;
         }
-        // ========== ✅ 修改：调用生命值兑换 ==========
+
         CheckHpExchange(interest, () => {
             // 兑换成功或金钱足够，正常交租
             int rent = currentGrid.interest;
             playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money - rent);
             owner.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, owner.money + rent);
+            ActionLogManager.Log(playerData.playerName, ActionType.PayRent,
+                $"经过{currentGrid.gridName}，向{owner.playerName}缴纳租金{rent}元", rent, playerData.photonView.Owner.ActorNumber);
             // 关闭UI，结束回合
             eventUI.SetActive(false);
             foreach (Transform child in orphanageButtonContainer) Destroy(child.gameObject);
             isProcessingMovement = false;
-            NetworkManager.Instance.NotifyTurnEnd();
+            EndTurnCleanup(); // 回合制：结束回合
         }, () => {
             // 兑换失败或玩家取消，淘汰玩家
+            ActionLogManager.Log(playerData.playerName, ActionType.Eliminated,
+                $"无法缴纳{currentGrid.gridName}的租金，被淘汰出局！", 0, playerData.photonView.Owner.ActorNumber);
             playerData.photonView.RPC("RPC_PlayerEliminate", RpcTarget.All, playerData.photonView.Owner.ActorNumber);
             eventUI.SetActive(false);
             foreach (Transform child in orphanageButtonContainer) Destroy(child.gameObject);
@@ -2390,49 +2368,15 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         if (playerData == null || owner == null) return;
         int seizePrice = currentGrid.seizePrice;
 
-        //// ========== ✅ 在这里添加无力支付判断 ==========
-        //if (playerData.money < seizePrice)
-        //{
-        //    // 资金不足，直接淘汰玩家
-        //    playerData.photonView.RPC("RPC_PlayerEliminate", RpcTarget.All, playerData.photonView.Owner.ActorNumber);
-        //    // 关闭UI
-        //    eventUI.SetActive(false);
-        //    if (orphanageButtonContainer != null)
-        //    {
-        //        foreach (Transform child in orphanageButtonContainer)
-        //        {
-        //            Destroy(child.gameObject);
-        //        }
-        //    }
-        //    return;
-        //}
 
-        //// 扣自己的强占费，加给原来的所有者
-        //playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money - seizePrice);
-        //owner.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, owner.money + seizePrice);
-        //// 转移地产所有权：从原来的所有者移除，添加给自己
-        //owner.photonView.RPC("RPC_RemoveProperty", RpcTarget.All, currentGrid.id);
-        //playerData.photonView.RPC("RPC_AddProperty", RpcTarget.All, currentGrid.id);
-        //Debug.Log($"玩家 {playerData.playerName} 强占了 {owner.playerName} 的地产 {currentGrid.gridName}");
-        //// 关闭UI，结束回合
-        //eventUI.SetActive(false);
-        //if (orphanageButtonContainer != null)
-        //{
-        //    foreach (Transform child in orphanageButtonContainer)
-        //    {
-        //        Destroy(child.gameObject);
-        //    }
-        //}
-        //isProcessingMovement = false;
-        //NetworkManager.Instance.NotifyTurnEnd();
-
-        // ========== ✅ 生命值兑换金钱逻辑 ==========
         CheckHpExchange(seizePrice, () => {
             // 兑换成功或金钱足够，正常强占
             playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money - seizePrice);
             owner.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, owner.money + seizePrice);
             owner.photonView.RPC("RPC_RemoveProperty", RpcTarget.All, currentGrid.id);
             playerData.photonView.RPC("RPC_AddProperty", RpcTarget.All, currentGrid.id);
+            ActionLogManager.Log(playerData.playerName, ActionType.StealProperty,
+                $"强占了{owner.playerName}的地产{currentGrid.gridName}，花费{seizePrice}元", seizePrice, playerData.photonView.Owner.ActorNumber);
             Debug.Log($"玩家 {playerData.playerName} 强占了 {owner.playerName} 的地产 {currentGrid.gridName}");
             // 关闭UI，结束回合
             eventUI.SetActive(false);
@@ -2444,9 +2388,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 }
             }
             isProcessingMovement = false;
-            NetworkManager.Instance.NotifyTurnEnd();
+            EndTurnCleanup(); // 回合制：结束回合
         }, () => {
             // 兑换失败或玩家取消，淘汰玩家
+            ActionLogManager.Log(playerData.playerName, ActionType.Eliminated,
+                $"无法缴纳{currentGrid.gridName}的租金，被淘汰出局！", 0, playerData.photonView.Owner.ActorNumber);
             playerData.photonView.RPC("RPC_PlayerEliminate", RpcTarget.All, playerData.photonView.Owner.ActorNumber);
             eventUI.SetActive(false);
             if (orphanageButtonContainer != null)
@@ -2478,20 +2424,23 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 Destroy(child.gameObject);
             }
         }
+
+        if (photonView.IsMine && playerData != null && playerData.IsRoll)
+        {
+            if (NetworkManager.Instance != null) EndTurnCleanup(); // 回合制：结束回合
+        }
     }
 
     void HandleOrphanage(out string title, out string desc, out bool showActionButton)
     {
         showActionButton = false;
         title = "孤儿院";
-        // 1. 全员扣1000元，加空判断防止崩溃
         foreach (var p in PlayerData.GetAllPlayers())
         {
             if (p == null || p.photonView == null) continue;
             p.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, p.money - 1000);
         }
 
-        // 检查UI是否已经做好，做好了就启用选择功能
         if (orphanageButtonContainer != null && orphanageButtonPrefab != null && eventUI != null)
         {
             currentGridState = GridState.Orphanage;
@@ -2500,7 +2449,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         }
         else
         {
-            // 没做好UI的时候，只显示基础提示，不会报错
             desc = "全员基础捐赠 1000 元！";
         }
     }
@@ -2550,7 +2498,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     void HandleHeavenGate(out string title, out string desc)
     {
 
-        // 👇 新加的Buff检查，加在这里！
         if (playerData.buffs.Contains(BuffType.SkipHeavenOnce))
         {
             playerData.photonView.RPC("RPC_RemoveBuff", RpcTarget.All, (int)BuffType.SkipHeavenOnce);
@@ -2561,22 +2508,24 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
         if (currentGrid.gridName.Contains("天堂出口"))
         {
-            needConfirmToEndTurn = false;
+            needConfirmToEndTurn = true; //修复：改为true，让玩家点击确认后才传送
             title = "天堂出口";
-            desc = "完成天堂试炼！\n传送至主地图的大富翁...";
-            StartCoroutine(TeleportToNormalMap(20, "天堂"));
+            desc = "完成天堂试炼！\n点击确认传送至主地图的大富翁...";
+            //修复：不再直接启动传送协程，改为在OnConfirmClick中处理传送
         }
         else
         {
             title = "天堂入口";
             desc = "欢迎来到天堂！\n步数+1，每回合获得100元";
+            //修复：记录进入天堂
+            ActionLogManager.Log(playerData.playerName, ActionType.EnterHeaven,
+                "进入了天堂地图！", 0, playerData.photonView.Owner.ActorNumber);
         }
     }
 
     void HandleHellGate(out string title, out string desc)
     {
 
-        // 👇 新加的Buff检查，加在这里！
         if (playerData.buffs.Contains(BuffType.SkipHellOnce))
         {
             playerData.photonView.RPC("RPC_RemoveBuff", RpcTarget.All, (int)BuffType.SkipHellOnce);
@@ -2587,15 +2536,18 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
         if (currentGrid.gridName.Contains("地狱出口"))
         {
-            needConfirmToEndTurn = false;
+            needConfirmToEndTurn = true; //修复：改为true，让玩家点击确认后才传送
             title = "地狱出口";
-            desc = "逃离地狱成功！\n传送至主地图的HOME1...";
-            StartCoroutine(TeleportToNormalMap(1, "地狱"));
+            desc = "逃离地狱成功！\n点击确认传送至主地图的HOME1...";
+            //修复：不再直接启动传送协程，改为在OnConfirmClick中处理传送
         }
         else
         {
             title = "地狱入口";
             desc = "欢迎来到地狱！\n步数-1，每回合扣除100元";
+            //修复：记录进入地狱
+            ActionLogManager.Log(playerData.playerName, ActionType.EnterHell,
+                "进入了地狱地图！", 0, playerData.photonView.Owner.ActorNumber);
         }
     }
 
@@ -2607,25 +2559,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         desc = "下一次行走步数将变为 (基础步数÷2 - 1)！";
     }
 
-    ///// <summary>
-    ///// 【新增】延迟自动结束回合
-    ///// </summary>
-    //IEnumerator AutoEndTurnAfterDelay(float delay)
-    //{
-    //    yield return new WaitForSeconds(delay);
-    //    if (!isTurnEnded)
-    //    {
-    //        isTurnEnded = true;
-    //        Debug.Log("[AutoEndTurnAfterDelay] 自动结束回合");
-    //        NetworkManager.Instance.NotifyTurnEnd();
-    //    }
-    //}
 
     IEnumerator AutoEndTurnAfterDelay(float delay)
     {
         yield return new WaitForSeconds(delay);
-        // ✅ 修复：调用统一的清理方法，而不是直接结束回合
-        EndTurnCleanup();
+        ForceEndTurn(); // 监狱等强制结束回合的情况
     }
 
     void ApplyLifeDeathEffect()
@@ -2634,19 +2572,16 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         if (playerData.buffs.Contains(BuffType.LifeDeathHeaven))
         {
             playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money + 100);
-            Debug.Log("[生死有别-天堂] 获得100元");
         }
         else if (playerData.buffs.Contains(BuffType.LifeDeathHell))
         {
             playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money - 100);
             playerData.CheckMoney();
-            Debug.Log("[生死有别-地狱] 扣除100元");
         }
     }
 
     void ShowEventUI(string title, string desc, bool showAction)
     {
-        Debug.Log($"[ShowEventUI] 标题：{title}, 需要确认：{needConfirmToEndTurn}");
         if (eventUI == null) return;
         eventUI.SetActive(true);
         if (tileTitleText != null) tileTitleText.text = title;
@@ -2666,6 +2601,36 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         if (showAction)
         {
             SetupActionButton();
+        }
+
+        //天堂/地狱地图中的格子，确认按钮点击后结束回合
+        //使用MapType判断替代isInHeaven标志，移除!showAction限制
+        bool isInHeavenMap = MapManager.Instance != null &&
+            (MapManager.Instance.currentMapType == MapType.Heaven ||
+             MapManager.Instance.currentMapType == MapType.HeavenPickBranch);
+        bool isInHellMap = MapManager.Instance != null &&
+            (MapManager.Instance.currentMapType == MapType.Hell ||
+             MapManager.Instance.currentMapType == MapType.HellViolation);
+        if (confirmButton != null && !showAction)
+        {
+            // 修复：ChoiceEvent（听天由命）的翻卡逻辑在 OnConfirmClick 中处理
+            if (currentGridState != GridState.ChoiceEvent)
+            {
+                // 非ChoiceEvent：覆盖监听器为结束回合
+                confirmButton.gameObject.SetActive(true);
+                confirmButton.onClick.RemoveAllListeners();
+                confirmButton.onClick.AddListener(() => {
+                    eventUI?.SetActive(false);
+                    EndTurnCleanup();
+                });
+            }
+            else
+            {
+                // 修复：ChoiceEvent必须恢复OnConfirmClick监听器
+                // 否则之前事件残留的EndTurnCleanup监听器会导致点击直接结束回合，无法翻牌
+                confirmButton.onClick.RemoveAllListeners();
+                confirmButton.onClick.AddListener(OnConfirmClick);
+            }
         }
     }
 
@@ -2716,7 +2681,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         }
     }
 
-    // ========== 按钮创建和清理方法 ==========
     // 创建孤儿院的两个选择按钮
     void CreateOrphanageButtons()
     {
@@ -2726,7 +2690,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         ClearOrphanageButtons();
 
         // 第一个按钮：捐1000元
-        GameObject btn1Obj = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+        GameObject btn1Obj = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
         btn1Obj.transform.SetParent(orphanageButtonContainer, false);
         dynamicOrphanageOption1 = btn1Obj.GetComponent<Button>();
         Text btn1Text = btn1Obj.GetComponentInChildren<Text>();
@@ -2734,7 +2698,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         dynamicOrphanageOption1.onClick.AddListener(OnOrphanageOption1);
 
         // 第二个按钮：捐1500元换1命
-        GameObject btn2Obj = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+        GameObject btn2Obj = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
         btn2Obj.transform.SetParent(orphanageButtonContainer, false);
         dynamicOrphanageOption2 = btn2Obj.GetComponent<Button>();
         Text btn2Text = btn2Obj.GetComponentInChildren<Text>();
@@ -2746,21 +2710,16 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     // 清空孤儿院的按钮
     public void ClearOrphanageButtons()
     {
-        if (dynamicOrphanageOption1 != null) { Destroy(dynamicOrphanageOption1.gameObject); dynamicOrphanageOption1 = null; }
-        if (dynamicOrphanageOption2 != null) { Destroy(dynamicOrphanageOption2.gameObject); dynamicOrphanageOption2 = null; }
-        if (orphanageButtonContainer != null)
-        {
-            foreach (Transform child in orphanageButtonContainer)
-            {
-                Destroy(child.gameObject);
-            }
-        }
+        // 对象池回收模式：不销毁，只是隐藏并存入池
+        if (dynamicOrphanageOption1 != null) { dynamicOrphanageOption1 = null; }
+        if (dynamicOrphanageOption2 != null) { dynamicOrphanageOption2 = null; }
+        ReturnButtonsToPool(orphanageButtonContainer, orphanageButtonPool);
     }
 
     void CreateCardEventButtons()
     {
         if (cardEventButtonPrefab == null || cardEventButtonContainer == null) return;
-        GameObject btn1Obj = Instantiate(cardEventButtonPrefab, cardEventButtonContainer);
+        GameObject btn1Obj = GetPooledButton(cardEventButtonPrefab, cardEventButtonContainer, cardEventButtonPool);
         btn1Obj.transform.SetParent(cardEventButtonContainer, false);
         cardOptionMoney = btn1Obj.GetComponent<Button>();
         Text btn1Text = btn1Obj.GetComponentInChildren<Text>();
@@ -2774,7 +2733,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         {
             cardOptionMoney.onClick.AddListener(OnCardOptionMoney);
         }
-        GameObject btn2Obj = Instantiate(cardEventButtonPrefab, cardEventButtonContainer);
+        GameObject btn2Obj = GetPooledButton(cardEventButtonPrefab, cardEventButtonContainer, cardEventButtonPool);
         btn2Obj.transform.SetParent(cardEventButtonContainer, false);
         cardOptionHp = btn2Obj.GetComponent<Button>();
         Text btn2Text = btn2Obj.GetComponentInChildren<Text>();
@@ -2792,25 +2751,21 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
     void ClearCardEventButtons()
     {
-        if (cardOptionMoney != null) { Destroy(cardOptionMoney.gameObject); cardOptionMoney = null; }
-        if (cardOptionHp != null) { Destroy(cardOptionHp.gameObject); cardOptionHp = null; }
-        if (cardEventButtonContainer != null)
-        {
-            foreach (Transform child in cardEventButtonContainer)
-                Destroy(child.gameObject);
-        }
+        if (cardOptionMoney != null) { cardOptionMoney = null; }
+        if (cardOptionHp != null) { cardOptionHp = null; }
+        ReturnButtonsToPool(cardEventButtonContainer, cardEventButtonPool);
     }
 
     void CreateYunQiButtons()
     {
         if (yunQiButtonPrefab == null || yunQiButtonContainer == null) return;
-        GameObject btn1Obj = Instantiate(yunQiButtonPrefab, yunQiButtonContainer);
+        GameObject btn1Obj = GetPooledButton(yunQiButtonPrefab, yunQiButtonContainer, yunQiButtonPool);
         btn1Obj.transform.SetParent(yunQiButtonContainer, false);
         yunQiOptionMoney = btn1Obj.GetComponent<Button>();
         Text btn1Text = btn1Obj.GetComponentInChildren<Text>();
         if (btn1Text != null) btn1Text.text = "获得 1500 元";
         yunQiOptionMoney.onClick.AddListener(OnYunQiOptionMoney);
-        GameObject btn2Obj = Instantiate(yunQiButtonPrefab, yunQiButtonContainer);
+        GameObject btn2Obj = GetPooledButton(yunQiButtonPrefab, yunQiButtonContainer, yunQiButtonPool);
         btn2Obj.transform.SetParent(yunQiButtonContainer, false);
         yunQiOptionHp = btn2Obj.GetComponent<Button>();
         Text btn2Text = btn2Obj.GetComponentInChildren<Text>();
@@ -2820,16 +2775,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
     void ClearYunQiButtons()
     {
-        if (yunQiOptionMoney != null) { Destroy(yunQiOptionMoney.gameObject); yunQiOptionMoney = null; }
-        if (yunQiOptionHp != null) { Destroy(yunQiOptionHp.gameObject); yunQiOptionHp = null; }
-        if (yunQiButtonContainer != null)
-        {
-            foreach (Transform child in yunQiButtonContainer)
-                Destroy(child.gameObject);
-        }
+        if (yunQiOptionMoney != null) { yunQiOptionMoney = null; }
+        if (yunQiOptionHp != null) { yunQiOptionHp = null; }
+        ReturnButtonsToPool(yunQiButtonContainer, yunQiButtonPool);
     }
 
-    // ========== 按钮点击事件 ==========
 
     void OnCardOptionMoney()
     {
@@ -2861,7 +2811,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     void ProceedToDrawCard(string costText)
     {
         hasDrawnCard = true;
-        // ✅ 先清理所有按钮，防止重复点击
         ClearOrphanageButtons();
         ClearCardEventButtons();
 
@@ -2877,19 +2826,22 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         // ✅ 强制激活翻卡面板，不管之前是什么状态
         if (cardDrawPanel != null)
         {
+            // ✅ 重置卡牌旋转状态，确保每次翻牌都从正面开始
+            if (cardImage != null)
+            {
+                cardImage.transform.localRotation = Quaternion.identity;
+            }
             cardDrawPanel.SetActive(true);
             cardDrawPanel.transform.SetAsLastSibling(); // 强制显示在最上层
             cardNameText.text = "???";
             cardDescText.text = costText + "\n正在翻卡...";
             cardImage.color = Color.gray;
-            Debug.Log("[ProceedToDrawCard] 翻卡面板已激活！");
         }
         else
         {
-            Debug.LogError("[ProceedToDrawCard] cardDrawPanel 未赋值！请在Inspector中检查");
             // 兜底：直接结束回合
             isProcessingMovement = false;
-            NetworkManager.Instance.NotifyTurnEnd();
+            EndTurnCleanup(); // 回合制：结束回合
             return;
         }
 
@@ -2909,7 +2861,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         // 如果5秒后还在翻卡状态，说明抽卡失败
         if (hasDrawnCard && cardDrawPanel != null && cardDrawPanel.activeSelf)
         {
-            Debug.LogError("[翻卡超时] 5秒内未收到抽卡结果，自动结束");
             cardDrawPanel.SetActive(false);
             eventUI.SetActive(true);
             tileDescText.text = "抽卡超时，请重试！";
@@ -2919,37 +2870,33 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             confirmButton.onClick.AddListener(() => {
                 eventUI.SetActive(false);
                 isProcessingMovement = false;
-                NetworkManager.Instance.NotifyTurnEnd();
+                EndTurnCleanup(); // 回合制：结束回合
             });
         }
     }
 
     IEnumerator FanBaDrawCard()
     {
-        // ================== 顶级翻卡Buff检查 ==================
+        // 看是否有免伤翻卡buff
         if (playerData.hasNoDamageFlipCard)
         {
             // 一次性生效，使用后自动清空Buff
             playerData.photonView.RPC("RPC_SetNoDamageFlipCard", RpcTarget.All, false);
-            Debug.Log("[顶级翻卡] 无伤生效，本次翻卡无视所有负面效果！");
             // 关闭所有面板，直接结束回合
             cardDrawPanel?.SetActive(false);
             eventUI.SetActive(false);
-            NetworkManager.Instance.NotifyTurnEnd();
-            yield break; // 终止协程，跳过后面所有的翻卡负面逻辑
+            EndTurnCleanup();
+            yield break;
         }
 
         yield return null;
 
-        // ✅ 关键修复1：设置翻卡状态标志
         hasDrawnCard = true;
-        isProcessingMovement = true; // 防止回合提前结束
+        isProcessingMovement = true;
 
-        // ✅ 关键修复2：清理按钮
         ClearCardEventButtons();
         ClearOrphanageButtons();
 
-        // ✅ 关键修复3：检查幸运卡Buff
         bool luckyMode = playerData.buffs.Contains(BuffType.LuckyCard);
         if (luckyMode)
         {
@@ -2957,63 +2904,153 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             tileDescText.text += "\n（幸运卡生效！）";
         }
 
-        // ✅ 关键修复4：关闭事件UI，准备显示翻卡动画
         if (eventUI != null) eventUI.SetActive(false);
 
-        // ✅ 关键修复5：激活翻卡面板，设置初始状态（与普通翻卡完全一致）
-        if (cardDrawPanel != null)
+        //完整的null检查，重置cardImage旋转
+        if (cardDrawPanel != null && cardImage != null && cardNameText != null && cardDescText != null)
         {
             cardDrawPanel.SetActive(true);
-            cardDrawPanel.transform.SetAsLastSibling(); // 强制显示在最上层
+            cardDrawPanel.transform.SetAsLastSibling();
+            cardImage.transform.localRotation = Quaternion.identity; // 【新增】重置旋转
             cardNameText.text = "???";
             cardDescText.text = "已扣除1点生命\n正在翻卡...";
             cardImage.color = Color.gray;
-            Debug.Log("[FanBaDrawCard] 翻卡面板已激活！");
         }
         else
         {
-            Debug.LogError("[FanBaDrawCard] cardDrawPanel 未赋值！请在Inspector中检查");
             // 兜底：直接结束回合
             isProcessingMovement = false;
-            NetworkManager.Instance.NotifyTurnEnd();
+            EndTurnCleanup();
             yield break;
         }
 
-        // ✅ 关键修复6：启动超时协程（与普通翻卡一致，使用引用保存）
         if (drawCardTimeoutCoroutine != null)
             StopCoroutine(drawCardTimeoutCoroutine);
         drawCardTimeoutCoroutine = StartCoroutine(DrawCardTimeoutCoroutine());
 
-        // ✅ 关键修复7：请求主机抽卡
         CardManager.Instance.RequestDrawCard(luckyMode);
     }
 
     IEnumerator ShowCardResult(CardData card, string costText, bool executeEffect = true)
     {
         if (!photonView.IsMine) yield break;
-        if (cardDrawPanel == null) yield break;
-        // ========== 霍乱翻卡同款动画：完整的翻卡流程 ==========
+        if (cardDrawPanel == null || cardImage == null)
+        {
+            EndTurnCleanup();
+            yield break;
+        }
+
+        if (drawCardTimeoutCoroutine != null)
+        {
+            StopCoroutine(drawCardTimeoutCoroutine);
+            drawCardTimeoutCoroutine = null;
+        }
+
+        // 清理其他UI
         actionButton.gameObject.SetActive(false);
+        ClearCardEventButtons();
+        ClearOrphanageButtons();
+
         cardDrawPanel.SetActive(true);
-        // 阶段1：问号显示 - 神秘翻卡效果
-        cardNameText.text = "???";
-        cardDescText.text = "翻卡中...";
-        cardImage.color = Color.gray;
-        yield return new WaitForSeconds(cardFlipDuration * 0.5f);
-        // 阶段2：揭示卡片内容
+        cardDrawPanel.transform.SetAsLastSibling();
+
+        // ========== 第一步：先出现内容（卡片正面展示） ==========
+        // 直接显示卡片的完整信息，让玩家先看到是什么卡
         cardNameText.text = card.cardName;
-        cardDescText.text = card.description;
-        // 根据卡片类型设置颜色
+        cardDescText.text = $"{costText}\n\n{card.description}";
+        cardImage.transform.localRotation = Quaternion.identity; // 正面朝上
+
+        // 根据卡片类型设置对应颜色
         Color cardColor = Color.white;
         switch (card.cardType)
         {
-            case CardType.Normal: cardColor = new Color(1f, 0.8f, 0.2f); break;  // 金色 - 普通卡
-            case CardType.Special: cardColor = new Color(0.2f, 0.6f, 1f); break; // 蓝色 - 特殊卡
-            case CardType.Item: cardColor = new Color(0.8f, 0.2f, 1f); break;    // 紫色 - 道具卡
+            case CardType.Normal: cardColor = new Color(1f, 0.85f, 0.3f); break;  // 金色 - 普通卡
+            case CardType.Special: cardColor = new Color(0.3f, 0.7f, 1f); break;   // 蓝色 - 特殊卡
+            case CardType.Item: cardColor = new Color(0.85f, 0.35f, 1f); break;    // 紫色 - 道具卡
         }
         cardImage.color = cardColor;
-        yield return new WaitForSeconds(cardFlipDuration * 0.5f);
-        // 阶段3：执行卡片效果
+
+        // 创建"翻卡"按钮，让玩家确认后再进行翻卡动画
+        if (cardEventButtonPrefab != null && cardEventButtonContainer != null)
+        {
+            GameObject flipBtnObj = GetPooledButton(cardEventButtonPrefab, cardEventButtonContainer, cardEventButtonPool);
+            Text btnText = flipBtnObj.GetComponentInChildren<Text>();
+            if (btnText != null) btnText.text = "翻卡";
+            Button flipBtn = flipBtnObj.GetComponent<Button>();
+            if (flipBtn != null)
+            {
+                flipBtn.onClick.RemoveAllListeners();
+                // 点击后启动翻卡动画协程（传入闭包变量）
+                CardData capturedCard = card;
+                string capturedCost = costText;
+                bool capturedExecute = executeEffect;
+                flipBtn.onClick.AddListener(() =>
+                {
+                    StartCoroutine(CardFlipCoroutine(capturedCard, capturedCost, capturedExecute));
+                });
+            }
+        }
+    }
+
+    /// <summary>
+    /// 翻卡动画协程：处理卡片翻转动画 + 执行卡片效果 + 显示确认按钮
+    /// </summary>
+    IEnumerator CardFlipCoroutine(CardData card, string costText, bool executeEffect)
+    {
+        if (!photonView.IsMine) yield break;
+        if (cardDrawPanel == null || cardImage == null) yield break;
+
+        // 清除翻卡按钮
+        ClearCardEventButtons();
+
+        // 重置为背面状态（翻卡动画从背面开始）
+        cardNameText.text = "???";
+        cardDescText.text = costText + "\n翻卡中...";
+        cardImage.color = Color.gray;
+        cardImage.transform.localRotation = Quaternion.identity; // 背面朝上
+
+        yield return new WaitForSeconds(0.2f);
+
+        // ========== 翻卡动画（Y轴从0度旋转到180度） ==========
+        float flipTime = cardFlipDuration;
+        float elapsed = 0f;
+        bool revealed = false;
+
+        while (elapsed < flipTime)
+        {
+            elapsed += Time.deltaTime;
+            float t = elapsed / flipTime;
+
+            float rotationY = Mathf.Lerp(0f, 180f, t);
+            cardImage.transform.localRotation = Quaternion.Euler(0f, rotationY, 0f);
+
+            // 旋转到50%时揭示卡片内容
+            if (!revealed && t >= 0.5f)
+            {
+                revealed = true;
+                cardNameText.text = card.cardName;
+                cardDescText.text = card.description;
+
+                // 恢复卡片类型对应的颜色
+                Color cardColor = Color.white;
+                switch (card.cardType)
+                {
+                    case CardType.Normal: cardColor = new Color(1f, 0.85f, 0.3f); break;
+                    case CardType.Special: cardColor = new Color(0.3f, 0.7f, 1f); break;
+                    case CardType.Item: cardColor = new Color(0.85f, 0.35f, 1f); break;
+                }
+                cardImage.color = cardColor;
+            }
+
+            yield return null;
+        }
+
+        // 确保最终状态正确
+        cardImage.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+
+        yield return new WaitForSeconds(0.5f);
+
+        // ========== 执行卡片效果 ==========
         string effectResult = "";
         if (executeEffect)
         {
@@ -3025,64 +3062,165 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             string cardJson = JsonUtility.ToJson(card);
             playerData.photonView.RPC("RPC_AddCardToBackpack", RpcTarget.All, cardJson);
         }
-        // 更新描述文本，显示代价和效果
-        tileDescText.text = $"付出代价：{costText}\n\n抽到【{card.cardName}】！\n{effectResult}";
-        // 特殊处理：前进效果需要自动执行移动
-        if (card.effectType == CardEffectType.MoveForward)
+
+        // 更新描述文本，显示抽卡结果和效果
+        cardDescText.text = $"{costText}\n\n抽到【{card.cardName}】！\n{effectResult}";
+
+        // 打开 eventUI 显示确认按钮
+        if (eventUI != null)
         {
-            yield return new WaitForSeconds(0.5f);
-            tileDescText.text += $"\n即将前进{card.value}格...";
-            yield return new WaitForSeconds(0.5f);
-            eventUI.SetActive(false);
-            cardDrawPanel.SetActive(false);
-            StartCoroutine(MoveStepByStep(card.value));
-            yield break;
+            eventUI.SetActive(true);
+            eventUI.transform.SetAsLastSibling();
         }
-        // ========== 霍乱翻卡同款：确认按钮显示在翻卡面板 ==========
+
         if (confirmButton != null)
         {
-            // 把按钮移到翻卡面板下，确保可见
-            confirmButton.transform.SetParent(cardDrawPanel.transform, false);
+            confirmButton.onClick.RemoveAllListeners();
+            confirmButton.onClick.AddListener(EndTurnCleanup);
             confirmButton.gameObject.SetActive(true);
             confirmButton.GetComponentInChildren<Text>().text = "确认";
-            // 绑定点击事件
-            confirmButton.onClick.RemoveAllListeners();
-            confirmButton.onClick.AddListener(() => {
-                // 关闭翻卡面板
-                cardDrawPanel.SetActive(false);
-                // 把按钮移回原来的eventUI面板
-                confirmButton.transform.SetParent(eventUI.transform, false);
-                // 结束回合
-                isProcessingMovement = false;
-                NetworkManager.Instance.NotifyTurnEnd();
-            });
         }
+
         RefreshPlayerInfo();
     }
+
+    /// <summary>
+    /// 显示骰子红包结果UI
+    /// 触发者显示确认按钮控制回合结束，其他玩家显示3秒后自动关闭
+    /// </summary>
+    public void ShowDiceRedPacketResult(string desc, bool isTrigger)
+    {
+        if (tileTitleText != null) tileTitleText.text = "骰子红包";
+        if (tileDescText != null) tileDescText.text = desc;
+        if (eventUI != null)
+        {
+            eventUI.SetActive(true);
+            eventUI.transform.SetAsLastSibling();
+        }
+
+        if (isTrigger)
+        {
+            // 触发者：显示确认按钮，点击后结束回合
+            isProcessingMovement = true;
+            if (confirmButton != null)
+            {
+                confirmButton.gameObject.SetActive(true);
+                confirmButton.GetComponentInChildren<Text>().text = "确认";
+                confirmButton.onClick.RemoveAllListeners();
+                confirmButton.onClick.AddListener(() =>
+                {
+                    if (eventUI != null) eventUI.SetActive(false);
+                    isProcessingMovement = false;
+                    EndTurnCleanup();
+                });
+            }
+        }
+        else
+        {
+            // 非触发者：不显示确认按钮，3秒后自动关闭
+            if (confirmButton != null) confirmButton.gameObject.SetActive(false);
+            StartCoroutine(AutoCloseDiceRedPacketUI());
+        }
+    }
+
+    /// <summary>
+    /// 非触发者的骰子红包UI自动关闭协程
+    /// </summary>
+    IEnumerator AutoCloseDiceRedPacketUI()
+    {
+        yield return new WaitForSeconds(3f);
+        if (eventUI != null && eventUI.activeSelf && tileTitleText != null && tileTitleText.text == "骰子红包")
+        {
+            eventUI.SetActive(false);
+        }
+    }
+
+    /// <summary>
+    /// 显示舍己为人大红包结果UI
+    /// 触发者显示确认按钮控制回合结束，其他玩家显示3秒提示
+    /// </summary>
+    public void ShowSheJiWeiRenResult(string desc, bool isTrigger, int dicePoint, int giveMoney)
+    {
+        if (tileTitleText != null) tileTitleText.text = "舍己为人大红包";
+        if (tileDescText != null) tileDescText.text = desc;
+        if (eventUI != null)
+        {
+            eventUI.SetActive(true);
+            eventUI.transform.SetAsLastSibling();
+        }
+
+        if (isTrigger)
+        {
+            // 触发者：显示确认按钮，点击后结束回合
+            isProcessingMovement = true;
+            if (confirmButton != null)
+            {
+                confirmButton.gameObject.SetActive(true);
+                confirmButton.GetComponentInChildren<Text>().text = "确认";
+                confirmButton.onClick.RemoveAllListeners();
+                confirmButton.onClick.AddListener(() =>
+                {
+                    if (eventUI != null) eventUI.SetActive(false);
+                    isProcessingMovement = false;
+                    EndTurnCleanup();
+                });
+            }
+        }
+        else
+        {
+            // 非触发者：不显示确认按钮，3秒后自动关闭
+            if (confirmButton != null) confirmButton.gameObject.SetActive(false);
+            StartCoroutine(AutoCloseSheJiWeiRenUI());
+        }
+    }
+
+    /// <summary>
+    /// 非触发者的舍己为人UI自动关闭协程
+    /// </summary>
+    IEnumerator AutoCloseSheJiWeiRenUI()
+    {
+        yield return new WaitForSeconds(3f);
+        if (eventUI != null && eventUI.activeSelf && tileTitleText != null && tileTitleText.text == "舍己为人大红包")
+        {
+            eventUI.SetActive(false);
+        }
+    }
+
     IEnumerator DrawDestinyCard()
     {
         confirmButton.gameObject.SetActive(false);
         if (destinyDrawPanel != null)
         {
             destinyDrawPanel.SetActive(true);
-            destinyCardImage.color = Color.gray;
-            destinyCardNameText.text = "???";
-            destinyCardDescText.text = "命运抉择中...";
+            if (destinyCardImage != null) destinyCardImage.color = Color.gray;
+            if (destinyCardNameText != null) destinyCardNameText.text = "???";
+            if (destinyCardDescText != null) destinyCardDescText.text = "命运抉择中...";
         }
         yield return new WaitForSeconds(destinyFlipDuration * 0.5f);
         goToHeavenResult = Random.value < 0.5f;
         if (goToHeavenResult)
         {
-            destinyCardImage.color = new Color(0.8f, 0.9f, 1f);
-            destinyCardNameText.text = "天堂之路";
-            destinyCardDescText.text = "你被选中的灵魂将升入天堂！\n步数+1，每回合获得100元";
+            if (destinyCardImage != null) destinyCardImage.color = new Color(0.8f, 0.9f, 1f);
+            if (destinyCardNameText != null) destinyCardNameText.text = "天堂之路";
+            if (destinyCardDescText != null) destinyCardDescText.text = "你被选中的灵魂将升入天堂！\n步数+1，每回合获得100元";
         }
         else
         {
-            destinyCardImage.color = new Color(0.6f, 0.1f, 0.1f);
-            destinyCardDescText.text = "你的灵魂将堕入地狱！\n步数-1，每回合扣除100元";
+            if (destinyCardImage != null) destinyCardImage.color = new Color(0.6f, 0.1f, 0.1f);
+            if (destinyCardNameText != null) destinyCardNameText.text = "地狱之门";
+            if (destinyCardDescText != null) destinyCardDescText.text = "你的灵魂将堕入地狱！\n步数-1，每回合扣除100元";
         }
         yield return new WaitForSeconds(destinyFlipDuration * 0.5f);
+
+        // 修复：确保 destinyDrawPanel 在翻卡完成后被隐藏，eventUI 和确认按钮可见可点击
+        if (destinyDrawPanel != null)
+            destinyDrawPanel.SetActive(false);
+        if (eventUI != null)
+        {
+            eventUI.SetActive(true);
+            eventUI.transform.SetAsLastSibling();
+        }
+
         tileDescText.text = goToHeavenResult ?
             "命运选择了你！\n点击确认进入天堂..." :
             "命运审判了你！\n点击确认进入地狱...";
@@ -3099,6 +3237,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         if (!playerData.buffs.Contains(BuffType.LifeDeathHeaven))
             playerData.photonView.RPC("RPC_AddBuff", RpcTarget.All, (int)BuffType.LifeDeathHeaven);
         SwitchToMap(MapType.Heaven, heavenNormalWaypoints);
+        photonView.RPC("RPC_FollowToMap", RpcTarget.All, (int)MapType.Heaven);
     }
 
     void EnterHell()
@@ -3107,8 +3246,8 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         isInHeaven = false;
         if (!playerData.buffs.Contains(BuffType.LifeDeathHell))
             playerData.photonView.RPC("RPC_AddBuff", RpcTarget.All, (int)BuffType.LifeDeathHell);
-        // 进入地狱时，默认使用正常分支的路径点（恶魔盛宴→黑洞）
         SwitchToMap(MapType.Hell, hellNormalWaypoints);
+        photonView.RPC("RPC_FollowToMap", RpcTarget.All, (int)MapType.Hell);
     }
 
     void SwitchToMap(MapType newMapType, Transform[] newWaypoints)
@@ -3123,9 +3262,33 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             photonView.RPC("RPC_SyncPosition", RpcTarget.Others, transform.position, 0);
         }
         string mapName = newMapType == MapType.Heaven ? "天堂" : "地狱";
-        tileDescText.text = $"已进入{mapName}！";
+
+        // 修复：重新激活 eventUI，确保 confirmButton 和 tileDescText 可见
+        // OnConfirmClick 中先关闭了 eventUI，需要在 SwitchToMap 中重新激活
+        if (eventUI != null)
+        {
+            eventUI.SetActive(true);
+            eventUI.transform.SetAsLastSibling();
+        }
+        if (tileTitleText != null) tileTitleText.text = $"已进入{mapName}！";
+        if (tileDescText != null) tileDescText.text = $"欢迎来到{mapName}，点击开始探索！";
+
         confirmButton.gameObject.SetActive(true);
         confirmButton.GetComponentInChildren<Text>().text = "开始探索";
+        // 绑定开始探索的点击事件
+        confirmButton.onClick.RemoveAllListeners();
+        confirmButton.onClick.AddListener(() => {
+            // 1. 隐藏确定按钮
+            confirmButton.gameObject.SetActive(false);
+            // 2. 隐藏所有事件面板
+            eventUI.SetActive(false);
+            // 不再启用骰子，直接结束回合
+            EndTurnCleanup();
+            // 3. 切换回俯视相机
+            isSwitchingToTop = true;
+            isSwitchingToBack = false;
+        });
+
         SwitchMapCamera(newMapType);
         RefreshPlayerInfo();
         isSwitchingToTop = true;
@@ -3152,32 +3315,14 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         {
             playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money + 5000);
             playerData.photonView.RPC("RPC_UpdateHp", RpcTarget.All, playerData.hp + 2);
-            Debug.Log("[天堂终点] 奖励：5000元 + 2生命");
+
         }
         SwitchMapCamera(MapType.Normal);
         ExecuteGridEffect(targetGridIndex);
         RefreshPlayerInfo();
-        Debug.Log($"[传送] 从{fromMap}传送到普通地图格子{targetGridIndex}");
+
     }
 
-    //void SwitchMapCamera(MapType mapType)
-    //{
-    //    switch (mapType)
-    //    {
-    //        case MapType.Heaven:
-    //            RenderSettings.fogColor = new Color(0.8f, 0.9f, 1f);
-    //            RenderSettings.fogDensity = 0.01f;
-    //            break;
-    //        case MapType.Hell:
-    //            RenderSettings.fogColor = new Color(0.3f, 0.1f, 0.1f);
-    //            RenderSettings.fogDensity = 0.03f;
-    //            break;
-    //        case MapType.Normal:
-    //            RenderSettings.fogColor = Color.gray;
-    //            RenderSettings.fogDensity = 0.02f;
-    //            break;
-    //    }
-    //}
 
 
     void SwitchMapCamera(MapType mapType)
@@ -3219,6 +3364,8 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money + 1500);
         tileDescText.text = "获得1500元！";
         SwitchToConfirmModeYunQi();
+
+
     }
 
     void OnYunQiOptionHp()
@@ -3238,71 +3385,13 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         RefreshPlayerInfo();
     }
 
-    ///// <summary>
-    ///// 【关键修复】确认按钮点击 - 统一处理回合结束
-    ///// </summary>
-    //void OnConfirmClick()
-    //{
-    //    Debug.Log($"[OnConfirmClick] 点击确认按钮，currentGridState={currentGridState}");
 
-    //    if (!photonView.IsMine) return;
-
-    //    // 处理听天由命事件
-    //    if (currentGridState == GridState.ChoiceEvent && !isDrawingDestiny && !destinyResultReady)
-    //    {
-    //        isDrawingDestiny = true;
-    //        StartCoroutine(DrawDestinyCard());
-    //        return;
-    //    }
-
-    //    if (currentGridState == GridState.ChoiceEvent && destinyResultReady)
-    //    {
-    //        destinyDrawPanel.SetActive(false);
-    //        eventUI.SetActive(false);
-    //        if (goToHeavenResult)
-    //            EnterHeaven();
-    //        else
-    //            EnterHell();
-    //        return; // 地图切换后会自动处理回合
-    //    }
-
-    //    // 清理状态
-    //    isCardEvent = false;
-    //    hasDrawnCard = false;
-    //    pendingCard = null;
-    //    isDrawingDestiny = false;
-    //    destinyResultReady = false;
-
-    //    if (cardDrawPanel != null) cardDrawPanel.SetActive(false);
-    //    if (destinyDrawPanel != null) destinyDrawPanel.SetActive(false);
-    //    ClearOrphanageButtons();
-    //    ClearCardEventButtons();
-    //    ClearYunQiButtons();
-    //    eventUI.SetActive(false);
-
-    //    // 切换到俯视相机
-    //    isSwitchingToTop = true;
-    //    isSwitchingToBack = false;
-
-    //    playerData.CheckMoney();
-    //    playerData.CheckHp();
-    //    RefreshPlayerInfo();
-
-    //    // 【关键】只有在需要确认的情况下才结束回合
-    //    if (needConfirmToEndTurn && !isTurnEnded)
-    //    {
-    //        isTurnEnded = true;
-    //        Debug.Log("[OnConfirmClick] 结束当前回合");
-    //        NetworkManager.Instance.NotifyTurnEnd();
-    //    }
-    //}
 
     /// <summary>
     /// 操作按钮点击
     /// </summary>
     void OnActionClick()
     {
-        Debug.Log("[OnActionClick] 点击操作按钮");
 
         if (isCardEvent && !hasDrawnCard) return;
         if (currentGrid == null) return;
@@ -3310,15 +3399,13 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         switch (currentGridState)
         {
             case GridState.Buy:
-                // 新增：先判断是否已经拥有该地产，防止重复购买
+
                 if (playerData.ownedPropertyIds.Contains(currentGrid.id))
                 {
                     tileDescText.text = "你已经拥有这个地产了！";
                     actionButton.gameObject.SetActive(false);
                     break;
                 }
-
-                // ✅ 修复：使用 CheckHpExchange 支持生命值兑换
                 CheckHpExchange(currentGrid.buyPrice, () => {
                     // 金钱足够或兑换成功，执行购买
                     int newMoney = playerData.money - currentGrid.buyPrice;
@@ -3329,6 +3416,9 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                     currentGridState = GridState.Recycle;
                     actionButton.GetComponentInChildren<Text>().text = "回收";
                     actionButton.gameObject.SetActive(true);
+
+
+                    isTurnEnded = true;
                 }, () => {
                     // 兑换失败或玩家取消
                     tileDescText.text = "金钱不足，且无法通过兑换生命值完成支付！";
@@ -3341,6 +3431,9 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 playerData.photonView.RPC("RPC_RemoveProperty", RpcTarget.All, currentGrid.id);
                 tileDescText.text = $"回收成功！获得：{currentGrid.sellPrice}";
                 actionButton.gameObject.SetActive(false);
+
+
+                isTurnEnded = true;
                 break;
         }
 
@@ -3362,6 +3455,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             tileDescText.text = "金钱不足，无法额外捐赠！";
         }
         SwitchToConfirmModeOrphanage();
+
     }
 
     // 选择捐1500换命的点击事件
@@ -3475,23 +3569,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         if (text_Name != null && playerData != null)
             text_Name.text = $"玩家：{playerData.playerName}";
 
-        //if (moneyScroll != null)
-        //{
-        //    moneyScroll.UpdateGold(playerData.money);
-        //}
-        //else if (text_Money != null)
-        //{
-        //    text_Money.text = $"金钱: {playerData.money}";
-        //}
 
-        //if (hpScroll != null)
-        //{
-        //    hpScroll.UpdateGold(playerData.hp);
-        //}
-        //else if (text_HP != null)
-        //{
-        //    text_HP.text = $"生命: {playerData.hp}";
-        //}
 
         if (moneyScroll != null)
         {
@@ -3510,12 +3588,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         {
             text_HP.text = $"生命：{playerData.hp}";
         }
-        //if (text_HP != null && playerData != null)
-        //    text_HP.text = $"生命：{playerData.hp}";
-        //if (text_Money != null && playerData != null)
-        //    text_Money.text = $"金钱：{playerData.money}";
-        //if (text_Property != null && playerData != null)
-        //    text_Property.text = $"地产：{playerData.ownedPropertyIds.Count}";
+
 
         if (text_Property != null && playerData != null)
         {
@@ -3531,12 +3604,12 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 {
                     if (MapManager.Instance != null && MapManager.Instance.gridList != null)
                     {
-                        // ✅ 所有地产都在普通地图，强制从普通地图获取数据
+
                         GridData grid = MapManager.Instance.GetGridData(MapType.Normal, propertyId);
                         if (grid != null)
                         {
                             propertyStr.AppendLine($"  • {grid.gridName}");
-                            //propertyStr.AppendLine($"    收益：{grid.reward} | 利息：{grid.interest}");
+
                         }
                         else
                         {
@@ -3546,7 +3619,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 }
             }
             text_Property.text = propertyStr.ToString();
-            // 修复：确保文本完整显示
+
             text_Property.verticalOverflow = VerticalWrapMode.Overflow;
             text_Property.horizontalOverflow = HorizontalWrapMode.Wrap;
         }
@@ -3562,7 +3635,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             Debug.Log("[顶级翻卡] 无伤生效，本次霍乱翻卡无视所有负面效果！");
             // 关闭面板，直接结束回合
             EndTurnCleanup();
-            yield break; // 终止协程，跳过后面所有的抽负面卡逻辑
+            yield break;
         }
 
         // 抽负面卡
@@ -3573,7 +3646,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             yield return StartCoroutine(ShowCardResult(negativeCard, "强制抽取负面卡片", true));
         }
 
-        // ✅ 修复：正确绑定确认按钮点击事件
+
         confirmButton.onClick.RemoveAllListeners();
         confirmButton.onClick.AddListener(() => {
             EndTurnCleanup();
@@ -3581,16 +3654,18 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         confirmButton.gameObject.SetActive(true);
         confirmButton.GetComponentInChildren<Text>().text = "确认";
 
-        // ✅ 修复：自动结束回合也调用统一的清理方法
+
         StartCoroutine(AutoEndTurnAfterDelay(3f));
     }
 
-    // 【修复】添加停止事件处理
+
     void HandleStopEvent(out string title, out string desc)
     {
         playerData.photonView.RPC("RPC_SetStopTurns", RpcTarget.All, 1);
         title = "禁足卡";
         desc = "你被禁足，下一回合无法行动！";
+        ActionLogManager.Log(playerData.playerName, ActionType.StopTurn,
+            "被禁足了，下一回合无法行动！", 0, playerData.photonView.Owner.ActorNumber);
     }
 
     void HandleNormalCardEvent(out string title, out string desc, out bool showActionButton)
@@ -3608,7 +3683,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         desc = "正在抽卡...";
     }
 
-    // 【修复】恶魔盛宴处理，符合你的需求：经过走正常，停住走违规
+
     void HandleDemonFeast(out string title, out string desc)
     {
         // 因为MoveStepByStep只会在最终停下的格子执行ExecuteGridEffect
@@ -3631,82 +3706,53 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
         title = "恶魔的盛宴";
         desc = "你停在了恶魔的盛宴，进入了违规道路！";
+        ActionLogManager.Log(playerData.playerName, ActionType.EnterHell,
+            "停在了恶魔的盛宴，进入了违规道路！", 0, playerData.photonView.Owner.ActorNumber);
     }
 
-    ///// <summary>
-    ///// 【修复】由 Dice.cs 调用，开始根据骰子点数移动
-    ///// </summary>
-    //public void StartMoveByDicePoint(int point)
-    //{
-    //    if (!photonView.IsMine)
-    //    {
-    //        Debug.LogWarning($"[StartMoveByDicePoint] 不是本地玩家，忽略骰子点数: {point}");
-    //        return;
-    //    }
 
-    //    Debug.Log($"[StartMoveByDicePoint] 收到骰子点数: {point}");
-
-    //    // 检查是否当前回合
-    //    if (!playerData.IsRoll)
-    //    {
-    //        Debug.LogWarning($"[StartMoveByDicePoint] 不是当前回合，无法移动");
-    //        return;
-    //    }
-
-    //    // 调用现有的移动方法
-    //    MoveByDice(point);
-    //}
-
-
-    // 在 PlayerMovement.cs 中添加/修改以下方法
 
     /// <summary>
     /// 由Dice调用的移动方法
     /// </summary>
     public void StartMoveByDicePoint(int point)
     {
-        // ✅ 检查是否是额外投掷骰子，如果是则消耗并重置
-        if (playerData.canRollExtraDice)
-        {
-            Debug.Log($"[额外投掷] 玩家 {playerData.playerName} 使用了额外投掷骰子机会");
-            // 立即重置标志，防止重复使用
-            playerData.photonView.RPC("RPC_SetCanRollExtraDice", RpcTarget.All, false);
-        }
 
         if (!photonView.IsMine)
         {
-            Debug.LogWarning($"[StartMoveByDicePoint] 不是本地玩家，忽略");
             return;
         }
-
-        Debug.Log($"[StartMoveByDicePoint] 玩家 {playerData.playerName} 收到骰子点数: {point}");
 
         // 检查是否当前回合
         if (!playerData.IsRoll)
         {
-            Debug.LogError($"[StartMoveByDicePoint] 玩家 {playerData.playerName} 不是当前回合，不能移动！");
+
             return;
         }
 
         // 检查是否已经在移动
         if (isMoving || isProcessingMovement)
         {
-            Debug.LogWarning($"[StartMoveByDicePoint] 玩家 {playerData.playerName} 正在移动中，忽略");
             return;
         }
+
+        //清理额外丢骰子效果
+        if (playerData.canRollExtraDice)
+        {
+            playerData.photonView.RPC("RPC_SetCanRollExtraDice", RpcTarget.All, false);
+        }
+
+
 
         // 检查路径点是否初始化
         if (waypoints == null || waypoints.Length == 0)
         {
-            Debug.LogError($"[StartMoveByDicePoint] 玩家 {playerData.playerName} 的路径点未初始化！");
 
-            // 尝试重新初始化
             StartCoroutine(DelayedMove(point, 0.5f));
             return;
         }
 
         // 开始移动
-        Debug.Log($"[StartMoveByDicePoint] 玩家 {playerData.playerName} 开始移动 {point} 步");
         MoveByDice(point);
     }
 
@@ -3717,7 +3763,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     {
         yield return new WaitForSeconds(delay);
 
-        // 重新尝试移动
         if (waypoints != null && waypoints.Length > 0)
         {
             MoveByDice(steps);
@@ -3728,11 +3773,111 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         }
     }
 
+
+
     /// <summary>
-    /// 【修复】初始化玩家位置
+    ///根据骰子点数移动
+    /// </summary>
+    public void MoveByDice(int stepCount)
+    {
+        canRollDice = false;
+        StartCoroutine(MoveStepByStep(stepCount));
+    }
+
+    /// <summary>
+    /// 移动协程
+    /// </summary>
+    public IEnumerator MoveStepByStep(int steps)
+    {
+        isMoving = true;
+        isProcessingMovement = true;
+
+        for (int i = 0; i < steps; i++)
+        {
+            // 计算下一个点
+            currentPoint = (currentPoint + 1) % waypoints.Length;
+
+            if (currentPoint >= waypoints.Length)
+            {
+                currentPoint = 0;
+            }
+
+            Vector3 targetPos = waypoints[currentPoint].position;
+
+            float elapsedTime = 0f;
+            Vector3 startPos = transform.position;
+            float moveTime = 0.5f;
+            while (elapsedTime < moveTime)
+            {
+                if (transform == null) yield break;
+                elapsedTime += Time.deltaTime;
+                float t = elapsedTime / moveTime;
+
+                float easedT = t * t * (3f - 2f * t);
+                transform.position = Vector3.Lerp(startPos, targetPos, easedT);
+
+
+                if (mainCamera != null)
+                {
+                    Vector3 targetCamPos = transform.position + topCameraOffset;
+                    mainCamera.transform.position = Vector3.Lerp(
+                        mainCamera.transform.position,
+                        targetCamPos,
+                        cameraMoveSpeed * Time.deltaTime
+                    );
+                }
+                yield return null;
+            }
+            // 确保最终位置准确
+            transform.position = targetPos;
+            // 每到一个格子，播放弹跳反馈
+            yield return PlayBounceAnimation();
+            // 更新玩家数据
+            playerData.currentGridIndex = currentPoint;
+
+
+            photonView.RPC("RPC_SyncPosition", RpcTarget.Others, targetPos, currentPoint);
+
+            //经过起点的判断
+            if (currentPoint == 0 && i != steps - 1)
+            {
+                playerData.photonView.RPC("RPC_UpdateMoney", RpcTarget.All, playerData.money + 1000);
+            }
+
+            yield return new WaitForSeconds(0.1f);
+        }
+
+        isMoving = false;
+        isProcessingMovement = false;
+
+
+
+        // 移动完成后执行格子事件
+        ExecuteGridEffect(currentPoint);
+        //修复：记录移动到达格子
+        if (currentGrid != null)
+        {
+            ActionLogManager.Log(playerData.playerName, ActionType.Move,
+                $"到达了 {currentGrid.gridName}", currentPoint, playerData.photonView.Owner.ActorNumber);
+        }
+
+        // 切换到背后视角
+        isSwitchingToBack = true;
+        isSwitchingToTop = false;
+
+
+        if (photonView.IsMine)
+        {
+            // 回合制：等待格子事件UI显示，由玩家点击确认后结束回合
+            yield return new WaitForSeconds(0.5f);
+        }
+    }
+
+    /// <summary>
+    /// 初始化玩家位置
     /// </summary>
     /// <summary>
-    /// 【修复】初始化玩家位置 - 确保所有玩家位置正确
+    /// 初始化玩家位置 - 确保所有玩家位置正确
     /// </summary>
     IEnumerator InitPlayerAtFirstGrid()
     {
@@ -3742,7 +3887,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         GameObject wpContainer = GameObject.Find("Waypoints");
         if (wpContainer == null)
         {
-            Debug.LogError("[Init] 场景中没有Waypoints物体！");
             yield break;
         }
 
@@ -3757,11 +3901,8 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         waypoints = validWaypoints.ToArray();
         if (waypoints.Length == 0)
         {
-            Debug.LogError("[Init] Waypoints下没有子物体！");
             yield break;
         }
-
-        Debug.Log($"[Init] 玩家 {playerData?.playerName} 找到 {waypoints.Length} 个路径点");
         transform.SetParent(wpContainer.transform, true);
 
         // 获取玩家在玩家列表中的顺序
@@ -3807,8 +3948,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             // 同步位置给其他玩家
             if (photonView.IsMine)
             {
-                Debug.Log($"[Init] 本地玩家 {playerData.playerName} 初始化在位置: {finalPosition}");
-                photonView.RPC("RPC_SyncPosition", RpcTarget.OthersBuffered, finalPosition, startGridIndex);
+                photonView.RPC("RPC_SyncPosition", RpcTarget.Others, finalPosition, startGridIndex);
             }
             else
             {
@@ -3827,14 +3967,12 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             if (eventUI != null)
                 eventUI.SetActive(false);
 
-            Debug.Log($"[Init] 远程玩家 {playerData?.playerName} 初始化完成");
             yield break;
         }
 
         // 本地玩家初始化UI
         if (mainCamera == null)
         {
-            Debug.LogError("[Init] mainCamera 未赋值！");
             mainCamera = Camera.main;
         }
 
@@ -3866,40 +4004,76 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         if (destinyDrawPanel != null) destinyDrawPanel.SetActive(false);
 
         RefreshPlayerInfo();
-        Debug.Log($"[Init] 本地玩家 {playerData?.playerName} 初始化完成");
     }
 
     /// <summary>
-    /// 确认按钮点击
+    /// 确认按钮点击（终极修复：所有场景都不会再切回回合）
     /// </summary>
     void OnConfirmClick()
     {
-        Debug.Log("[OnConfirmClick] 点击确认按钮");
-
         if (!photonView.IsMine) return;
 
-        if (currentGridState == GridState.PropertyChoice)
+
+
+        if (!playerData.IsRoll)
         {
-            Debug.LogWarning("[OnConfirmClick] 地产选择状态下不应点击确认按钮");
+            eventUI?.SetActive(false);
+            cardDrawPanel?.SetActive(false);
+            destinyDrawPanel?.SetActive(false);
+            ClearOrphanageButtons();
+            ClearCardEventButtons();
+            ClearYunQiButtons();
             return;
         }
 
-        // 处理听天由命事件
+        if (currentGridState == GridState.PropertyChoice)
+        {
+            return;
+        }
+        //修复：处理天堂出口 - 点击确认后执行传送
+        if (currentGrid != null && currentGrid.type == GridType.HeavenGate &&
+            currentGrid.gridName.Contains("天堂出口"))
+        {
+            eventUI.SetActive(false);
+            //修复：记录离开天堂
+            ActionLogManager.Log(playerData.playerName, ActionType.ExitHeaven,
+                "完成了天堂试炼，返回普通地图！", 0, playerData.photonView.Owner.ActorNumber);
+            StartCoroutine(TeleportToNormalMap(20, "天堂"));
+            return;
+        }
+        //修复：处理地狱出口 - 点击确认后执行传送
+        if (currentGrid != null && currentGrid.type == GridType.HellGate &&
+            currentGrid.gridName.Contains("地狱出口"))
+        {
+            eventUI.SetActive(false);
+            //修复：记录离开地狱
+            ActionLogManager.Log(playerData.playerName, ActionType.ExitHell,
+                "逃离了地狱，返回普通地图！", 0, playerData.photonView.Owner.ActorNumber);
+            StartCoroutine(TeleportToNormalMap(1, "地狱"));
+            return;
+        }
+        // 处理听天由命事件 - 第一次点击：开始翻牌
         if (currentGridState == GridState.ChoiceEvent && !isDrawingDestiny && !destinyResultReady)
         {
             isDrawingDestiny = true;
             StartCoroutine(DrawDestinyCard());
             return;
         }
+        // 处理听天由命事件 - 翻牌完成，点击确认进入天堂/地狱
         if (currentGridState == GridState.ChoiceEvent && destinyResultReady)
         {
-            destinyDrawPanel.SetActive(false);
-            eventUI.SetActive(false);
+            // 修复：添加 null 检查，防止 destinyDrawPanel 未赋值时抛出 NullReferenceException
+            destinyDrawPanel?.SetActive(false);
             if (goToHeavenResult)
                 EnterHeaven();
             else
                 EnterHell();
-            return; // 地图切换后会自动处理回合
+            // 修复：重置状态，允许玩家在天堂/地狱地图中继续行动
+            isProcessingMovement = false;
+            isDrawingDestiny = false;
+            destinyResultReady = false;
+            // 进入天堂/地狱后给玩家一次掷骰机会，不结束回合
+            return;
         }
         // 清理状态
         isCardEvent = false;
@@ -3907,47 +4081,26 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         pendingCard = null;
         isDrawingDestiny = false;
         destinyResultReady = false;
-
         if (cardDrawPanel != null) cardDrawPanel.SetActive(false);
         if (destinyDrawPanel != null) destinyDrawPanel.SetActive(false);
         ClearOrphanageButtons();
         ClearCardEventButtons();
         ClearYunQiButtons();
-
         if (eventUI != null) eventUI.SetActive(false);
-
         // 切换到俯视相机
         isSwitchingToTop = true;
         isSwitchingToBack = false;
-
         playerData.CheckMoney();
         playerData.CheckHp();
         RefreshPlayerInfo();
 
-        // 结束当前回合
-        if (needConfirmToEndTurn && !isTurnEnded)
-        {
-            isTurnEnded = true;
-            Debug.Log("[OnConfirmClick] 结束当前回合，通知NetworkManager");
 
-            // 重置移动标志
-            ResetMoveFlag();
 
-            // 设置玩家不能掷骰子
-            playerData.IsRoll = false;
-
-            // 通知NetworkManager切换回合
-            if (NetworkManager.Instance != null)
-            {
-                NetworkManager.Instance.NotifyTurnEnd();
-            }
-            else
-            {
-                Debug.LogError("[OnConfirmClick] NetworkManager.Instance 为 null！");
-            }
-        }
+        //修复：记录回合结束
+        ActionLogManager.Log(playerData.playerName, ActionType.TurnEnd,
+            "结束了回合", 0, playerData.photonView.Owner.ActorNumber);
+        EndTurnCleanup();
     }
-
     /// <summary>
     /// 清理动态生成的按钮，防止残留
     /// </summary>
@@ -3964,6 +4117,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     /// </summary>
     private void ShowGoodBrotherPlayerSelect()
     {
+        if (!photonView.IsMine) return;
         eventUI.SetActive(true);
         tileTitleText.text = "选择你的好兄弟";
         tileDescText.text = "选一个兄弟帮你付钱：";
@@ -3976,7 +4130,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             if (otherPlayer == playerData) continue; // 不能坑自己
 
             // 动态生成玩家按钮
-            GameObject playerBtn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+            GameObject playerBtn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
             Text btnText = playerBtn.GetComponentInChildren<Text>();
             btnText.text = $"{otherPlayer.playerName} (他付350)";
             Button btn = playerBtn.GetComponent<Button>();
@@ -3994,7 +4148,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
                 ClearDynamicButtons();
                 eventUI.SetActive(false);
                 isProcessingMovement = false;
-                NetworkManager.Instance.NotifyTurnEnd();
+                EndTurnCleanup(); // 回合制：结束回合
             });
         }
     }
@@ -4026,6 +4180,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     /// </summary>
     public void ShowYanWangPlayerSelect(PlayerData self)
     {
+        if (!photonView.IsMine) return;
         eventUI.SetActive(true);
         tileTitleText.text = "选择要抓的天堂玩家";
         tileDescText.text = "选一个在天堂的兄弟，把他抓回起点：";
@@ -4038,10 +4193,13 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             var targetMovement = target.GetComponent<PlayerMovement>();
             if (targetMovement == null) continue;
             // 只显示在天堂的玩家
-            if (!targetMovement.isInHeaven) continue;
+            //修复：使用同步的buffs列表判断（LifeDeathHeaven buff通过RPC同步给所有客户端）
+            bool targetInHeaven = target != null && target.buffs != null &&
+                target.buffs.Contains(BuffType.LifeDeathHeaven);
+            if (!targetInHeaven) continue;
 
             // 动态生成玩家按钮
-            GameObject playerBtn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+            GameObject playerBtn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
             Text btnText = playerBtn.GetComponentInChildren<Text>();
             btnText.text = $"{target.playerName} (抓他回起点)";
             Button btn = playerBtn.GetComponent<Button>();
@@ -4154,7 +4312,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         // 6. 显示确认按钮，点完结束回合
         confirmButton.onClick.RemoveAllListeners();
         confirmButton.onClick.AddListener(() => {
-            // ✅ 修复：调用统一的回合结束清理方法
             EndTurnCleanup();
         });
         confirmButton.gameObject.SetActive(true);
@@ -4164,6 +4321,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     [PunRPC]
     public void RPC_ProcessRandomHome(int dicePoint, PhotonMessageInfo info)
     {
+        if (!photonView.IsMine) return;
         // 根据骰子点数找到对应的HOME格子
         if (!homeGridMap.TryGetValue(dicePoint, out int gridId))
         {
@@ -4227,7 +4385,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         confirmButton.onClick.AddListener(() => {
             eventUI.SetActive(false);
             isProcessingMovement = false;
-            NetworkManager.Instance.NotifyTurnEnd();
+            EndTurnCleanup(); // 回合制：结束回合
         });
     }
 
@@ -4264,12 +4422,10 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         {
             // 有Buff，抵消效果
             playerData.baiJinMianKengRemainingTimes--;
-            Debug.Log($"[白金免坑] 抵消了一次负面效果，剩余次数：{playerData.baiJinMianKengRemainingTimes}");
             if (playerData.baiJinMianKengRemainingTimes <= 0)
             {
                 // 次数用完，移除Buff
                 playerData.photonView.RPC("RPC_RemoveBuff", RpcTarget.All, (int)BuffType.BaiJinMianKeng);
-                Debug.Log($"[白金免坑] 次数用完，Buff已移除");
             }
             else
             {
@@ -4282,6 +4438,8 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     }
 
     // 爱我吗事件的处理
+    // 修复：不再依赖 PlayerData.GetAllPlayers() 查找其他玩家（该玩家在天堂/地狱场景时找不到）
+    // 改为直接使用 PhotonNetwork.PlayerListOthers 创建按钮，通过 ActorNumber 发送 RPC
     void HandleLoveMeEvent(out string title, out string desc, out bool showActionButton)
     {
         showActionButton = false;
@@ -4295,55 +4453,72 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         tileTitleText.text = "爱我吗？事件";
         tileDescText.text = "请选择一名玩家，向他发起绑定请求，他同意后，你进入特殊地图时他会跟随你！";
 
-        // ✅ 使用PhotonNetwork.PlayerListOthers获取除自己外的玩家列表
+        // 使用PhotonNetwork.PlayerListOthers获取除自己外的玩家列表
         Player[] otherPlayers = PhotonNetwork.PlayerListOthers;
+        Debug.Log($"[爱我吗事件] 其他玩家数量: {otherPlayers.Length}");
         foreach (Player photonPlayer in otherPlayers)
         {
-            // 根据Photon Player找到对应的PlayerData
-            PlayerData targetPlayer = null;
+            // 修复：优先用 PlayerData.playerName，找不到时用 PhotonPlayer.NickName 兜底
+            // 目标玩家在天堂/地狱场景时，FindObjectsOfType 在当前场景找不到其 PlayerData
+            string displayName = photonPlayer.NickName;
             foreach (var p in PlayerData.GetAllPlayers())
             {
                 if (p != null && p.photonView.Owner.ActorNumber == photonPlayer.ActorNumber)
                 {
-                    targetPlayer = p;
+                    displayName = p.playerName; // 找到了就用 PlayerData 中的名字
                     break;
                 }
             }
 
-            if (targetPlayer == null) continue;
-
-            GameObject btn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+            int targetActorNumber = photonPlayer.ActorNumber;
+            GameObject btn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
             Text btnText = btn.GetComponentInChildren<Text>();
-            btnText.text = $"绑定 {targetPlayer.playerName}";
+            btnText.text = $"绑定 {displayName}";
             Button targetBtn = btn.GetComponent<Button>();
-            PlayerData capturedTarget = targetPlayer;
             targetBtn.onClick.AddListener(() => {
-                SendBindRequest(capturedTarget);
+                SendBindRequest(targetActorNumber);
             });
+            Debug.Log($"[爱我吗事件] 创建绑定按钮: {displayName} (ActorNumber: {targetActorNumber})");
         }
     }
 
     // 给目标玩家发送绑定请求
-    void SendBindRequest(PlayerData target)
+    // 修复：直接调用 RPC_SetLinkedPlayer 建立双向绑定，绕过有问题的 RPC_ReceiveBindRequest
+    // 原 RPC_ReceiveBindRequest 的问题：
+    // 1. photonView.IsMine 检查导致只在发起方执行（目标方被过滤）
+    // 2. 传入 requesterActorNumber 是发起方自己，导致 linkedPlayerActorNumber = 自己，自己绑定自己
+    // RPC_SetLinkedPlayer 逻辑：设置 this.linked = target，并找到 target 设置 target.linked = this
+    // 通过 RpcTarget.All 广播后，所有客户端都能正确建立双向绑定
+    void SendBindRequest(int targetActorNumber)
     {
-        // 只给目标玩家发送请求
-        target.photonView.RPC("RPC_ReceiveBindRequest", target.photonView.Owner, playerData.photonView.Owner.ActorNumber);
+        Debug.Log($"[SendBindRequest] 发起绑定: 发起方={playerData.playerName}(Actor={playerData.photonView.Owner.ActorNumber}) → 目标方=Actor={targetActorNumber}");
+        playerData.photonView.RPC("RPC_SetLinkedPlayer", RpcTarget.All, targetActorNumber);
+
+        // 显示绑定成功提示
+        ShowBindSuccess(targetActorNumber);
 
         ClearOrphanageButtons();
         eventUI.SetActive(false);
         isProcessingMovement = false;
-        // ✅ 爱我吗事件奖励：设置可以再丢一次骰子的标志
-        playerData.photonView.RPC("RPC_SetCanRollExtraDice", RpcTarget.All, true);
+        EndTurnCleanup();
+    }
 
-        // ✅ 关键修改：不调用NotifyTurnEnd()，保持IsRoll = true，让玩家可以再次投掷骰子
-        Debug.Log($"[爱我吗事件] 玩家 {playerData.playerName} 完成绑定，可以额外投掷一次骰子！");
-
-        // ✅ 刷新本地UI，提示玩家可以再次掷骰子
-        if (UIManager.Instance != null && photonView.IsMine)
+    // 显示绑定成功提示
+    void ShowBindSuccess(int targetActorNumber)
+    {
+        // 查找目标玩家名字
+        string targetName = $"玩家{targetActorNumber}";
+        foreach (Player p in PhotonNetwork.PlayerList)
         {
-            UIManager.Instance.currentTurnText.text = "✅ 绑定成功！可以再掷一次骰子";
-            UIManager.Instance.rollDiceButton.interactable = true;
+            if (p.ActorNumber == targetActorNumber)
+            {
+                targetName = p.NickName;
+                break;
+            }
         }
+        Debug.Log($"[ShowBindSuccess] 绑定成功: {playerData.playerName} ←→ {targetName}");
+        ActionLogManager.Log(playerData.playerName, ActionType.TriggerEvent,
+            $"与{targetName}建立了绑定！进入天堂/地狱时对方将跟随", 0, playerData.photonView.Owner.ActorNumber);
     }
 
     // 打开背包，完全适配你原来的代码
@@ -4354,13 +4529,11 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         GameObject backpackPrefab = Resources.Load<GameObject>("UI/BackpackPanel");
         if (backpackPrefab == null)
         {
-            Debug.LogError("【背包错误】没找到UI/BackpackPanel预制体！");
             return;
         }
         GameObject panel = Instantiate(backpackPrefab, transform.root);
         if (panel == null)
         {
-            Debug.LogError("【背包错误】创建背包面板失败！");
             return;
         }
 
@@ -4368,7 +4541,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         Transform content = panel.transform.Find("ItemCard");
         if (content == null)
         {
-            Debug.LogError("【背包错误】背包面板里没找到ItemCard子物体！");
             Destroy(panel);
             return;
         }
@@ -4389,7 +4561,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             GameObject cardItemPrefab = Resources.Load<GameObject>("UI/CardItem");
             if (cardItemPrefab == null)
             {
-                Debug.LogError("【背包错误】没找到UI/CardItem预制体！");
                 continue;
             }
             GameObject cardItem = Instantiate(cardItemPrefab, content);
@@ -4451,8 +4622,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         // 调用你原来的RPC，传索引，自动删卡片、更新UI
         playerData.photonView.RPC("RPC_RemoveCardFromBackpack", RpcTarget.All, cardIndex);
     }
-    // ========== 补全你缺的三个处理函数 ==========
-    // 天神卡使用逻辑
+
     void HandleTianShenCardUse()
     {
         eventUI.SetActive(true);
@@ -4468,7 +4638,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             }
 
             // 第一个选项：自己跳过一次地狱
-            GameObject btn1 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+            GameObject btn1 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
             btn1.GetComponentInChildren<Text>().text = "自己跳过一次地狱";
             btn1.GetComponent<Button>().onClick.AddListener(() => {
                 if (playerData != null && playerData.photonView != null)
@@ -4480,15 +4650,15 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             });
 
             // 第二个选项：让某个玩家跳过一次天堂
-            GameObject btn2 = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+            GameObject btn2 = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
             btn2.GetComponentInChildren<Text>().text = "让玩家跳过一次天堂";
             btn2.GetComponent<Button>().onClick.AddListener(() => {
                 ClearOrphanageButtons();
                 tileDescText.text = "请选择要跳过天堂的玩家：";
                 foreach (var target in PlayerData.GetAllPlayers())
                 {
-                    if (target == null || target.photonView == null) continue;
-                    GameObject playerBtn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+                    if (target == null || target.photonView == null || target == playerData) continue;
+                    GameObject playerBtn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
                     playerBtn.GetComponentInChildren<Text>().text = $"给 {target.playerName}";
                     playerBtn.GetComponent<Button>().onClick.AddListener(() => {
                         target.photonView.RPC("RPC_AddBuff", RpcTarget.All, (int)BuffType.SkipHeavenOnce);
@@ -4511,11 +4681,12 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         foreach (var target in PlayerData.GetAllPlayers())
         {
             if (target == null || target == playerData || target.photonView == null) continue;
-            GameObject playerBtn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+            GameObject playerBtn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
             playerBtn.GetComponentInChildren<Text>().text = $"拉 {target.playerName} 过来";
             playerBtn.GetComponent<Button>().onClick.AddListener(() => {
                 // 把目标玩家传送到你当前的位置
-                target.photonView.RPC("RPC_TeleportTo", RpcTarget.All, playerData.transform.position);
+                Vector3 tpPos = playerData.transform.position;
+                target.photonView.RPC("RPC_TeleportToPosition", RpcTarget.All, tpPos.x, tpPos.y, tpPos.z);
                 eventUI.SetActive(false);
                 foreach (Transform child in orphanageButtonContainer) Destroy(child.gameObject);
             });
@@ -4532,23 +4703,16 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
 
         foreach (var target in PlayerData.GetAllPlayers())
         {
-            if (target == null || target.photonView == null) continue;
-            GameObject playerBtn = Instantiate(orphanageButtonPrefab, orphanageButtonContainer);
+            if (target == null || target.photonView == null || target == playerData) continue;
+            GameObject playerBtn = GetPooledButton(orphanageButtonPrefab, orphanageButtonContainer, orphanageButtonPool);
             playerBtn.GetComponentInChildren<Text>().text = $"抓 {target.playerName} 回起点";
             playerBtn.GetComponent<Button>().onClick.AddListener(() => {
                 // 直接用你PlayerMovement里真实存在的变量来切换，不用什么ChangeMap方法！
-                PlayerMovement targetMovement = target.GetComponent<PlayerMovement>();
-                if (targetMovement != null)
+                // 使用已有的RPC方法同步传送，确保所有客户端一致
+                if (normalWaypoints != null && normalWaypoints.Length > 0)
                 {
-                    // 把路径点换回普通地图的
-                    targetMovement.waypoints = targetMovement.normalWaypoints;
-                    // 重置到起点
-                    targetMovement.currentPoint = 0;
-                    // 标记不在特殊地图了
-                    targetMovement.isInHeaven = false;
-                    targetMovement.isInHell = false;
-                    // 同步位置到起点
-                    target.transform.position = targetMovement.waypoints[0].position;
+                    Vector3 startPos = normalWaypoints[0].position;
+                    target.photonView.RPC("RPC_YanWangTeleport", RpcTarget.All, startPos.x, startPos.y, startPos.z);
                 }
                 eventUI.SetActive(false);
                 foreach (Transform child in orphanageButtonContainer) Destroy(child.gameObject);
@@ -4557,7 +4721,7 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     }
 
 
-    IEnumerator JumpToNormalGrid16()
+    IEnumerator JumpToNormalGrid21()
     {
         // 等事件UI关掉
         yield return new WaitUntil(() => !eventUI.activeSelf);
@@ -4565,16 +4729,19 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         // 切换回普通地图
         SwitchToMap(MapType.Normal, normalWaypoints);
 
-        // 定位到普通地图的16号格子
-        int targetGridId = 16;
+        // 定位到普通地图的21号格子（穷酸事件指定）
+        int targetGridId = 21;
         currentPoint = targetGridId;
-        transform.position = normalWaypoints[targetGridId].position;
+        if (normalWaypoints != null && normalWaypoints.Length > targetGridId)
+        {
+            transform.position = normalWaypoints[targetGridId].position;
+        }
         playerData.currentGridIndex = targetGridId;
 
         // 同步位置给其他玩家
         photonView.RPC("RPC_SyncPosition", RpcTarget.Others, transform.position, currentPoint);
 
-        // 执行16号格子的事件
+        // 执行21号格子的事件
         ExecuteGridEffect(targetGridId);
     }
 
@@ -4599,7 +4766,6 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     }
 
 
-    // 新增：天空盒+雾效的平滑过渡，整个环境一起淡入淡出
     public IEnumerator TransitionToMapEnvironment(
         Material newSkybox,
         Color newFogColor,
@@ -4607,11 +4773,9 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
         float duration
     )
     {
-        // 保存旧的环境参数
         Material oldSkybox = RenderSettings.skybox;
         Color oldFogColor = RenderSettings.fogColor;
         float oldFogDensity = RenderSettings.fogDensity;
-        // 临时材质，用来混合天空盒，不会修改你原来的材质文件
         Material tempSkybox = new Material(oldSkybox);
         float timer = 0;
 
@@ -4642,37 +4806,26 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
     {
         if (card == null)
         {
-            Debug.LogError("[翻卡错误] 收到的卡片为null！");
-            // 异常处理：关闭面板，提示错误
             if (cardDrawPanel != null) cardDrawPanel.SetActive(false);
             eventUI.SetActive(true);
             tileDescText.text = "抽卡失败，请重试！";
             confirmButton.gameObject.SetActive(true);
             confirmButton.GetComponentInChildren<Text>().text = "确认";
+            confirmButton.onClick.RemoveAllListeners();
+            confirmButton.onClick.AddListener(EndTurnCleanup);
             return;
         }
+
         if (!photonView.IsMine) return;
 
-        // 关闭事件UI，清理之前的选择按钮
+        // 关闭事件UI，清理按钮
         if (eventUI != null) eventUI.SetActive(false);
         ClearCardEventButtons();
         ClearOrphanageButtons();
 
-        // ✅ 修复：正确停止超时协程，使用引用停止
-        if (drawCardTimeoutCoroutine != null)
-        {
-            StopCoroutine(drawCardTimeoutCoroutine);
-            drawCardTimeoutCoroutine = null;
-        }
-
-        // 调用ShowCardResult协程，播放完整的翻卡动画（与霍乱翻卡完全一致的风格）
         StartCoroutine(ShowCardResult(card, "普通翻卡", true));
-
-        // ✅ 修复：启动协程，等待ShowCardResult执行完后，确保确认按钮正确显示
-        StartCoroutine(EnsureConfirmButtonShown());
     }
 
-    // ✅ 修复：确保确认按钮正确显示的协程（参考霍乱翻卡的实现）
     IEnumerator EnsureConfirmButtonShown()
     {
         // 等待翻卡动画完成
@@ -4685,61 +4838,213 @@ public class PlayerMovement : MonoBehaviourPun, IPunObservable
             confirmButton.onClick.AddListener(() => {
                 EndTurnCleanup();
             });
-            confirmButton.transform.SetParent(cardDrawPanel.transform, false);
             confirmButton.gameObject.SetActive(true);
             confirmButton.GetComponentInChildren<Text>().text = "确认";
         }
     }
     /// <summary>
-    /// ✅ 统一的回合结束清理方法
-    /// 确保所有事件结束时都正确重置状态、禁用骰子、关闭UI
+    /// 统一的回合结束清理方法
     /// </summary>
-    private void EndTurnCleanup()
+    /// <summary>
+    /// 事件处理完毕后的清理 - 恢复掷骰能力，让玩家可以继续行动（自由回合制）
+    /// </summary>
+    void EndTurnCleanup()
     {
-        // 1. 重置移动处理标志
-        isProcessingMovement = false;
-
-        // 2. 重置回合结束标志
-        isTurnEnded = true;
-
-        // 3. ✅ 关键修复：显式禁用玩家掷骰子权限
-        if (playerData != null)
+        // 停止所有相关协程
+        if (drawCardTimeoutCoroutine != null)
         {
-            playerData.IsRoll = false;
-            Debug.Log($"[EndTurnCleanup] 玩家 {playerData.playerName} 的IsRoll已设置为false，禁止掷骰子");
+            StopCoroutine(drawCardTimeoutCoroutine);
+            drawCardTimeoutCoroutine = null;
         }
 
-        // 4. 关闭所有UI面板
-        if (eventUI != null)
-            eventUI.SetActive(false);
-        if (cardDrawPanel != null)
-            cardDrawPanel.SetActive(false);
-        if (destinyDrawPanel != null)
-            destinyDrawPanel.SetActive(false);
+        if (cardImage != null)
+        {
+            cardImage.transform.localRotation = Quaternion.identity;
+        }
+        if (destinyCardImage != null)
+        {
+            destinyCardImage.transform.localRotation = Quaternion.identity;
+        }
 
-        // 5. 清理所有动态按钮
-        ClearOrphanageButtons();
+        // 关闭所有面板
+        if (cardDrawPanel != null) cardDrawPanel.SetActive(false);
+        if (destinyDrawPanel != null) destinyDrawPanel.SetActive(false);
+        if (eventUI != null) eventUI.SetActive(false);
+
+        // 清理所有按钮
         ClearCardEventButtons();
-        ClearYunQiButtons();
+        ClearOrphanageButtons();
 
-        // 6. 重置事件相关标志
+        // 重置状态
+        canRollDice = true;
+        isProcessingMovement = false;
         isCardEvent = false;
         hasDrawnCard = false;
         isDrawingDestiny = false;
         destinyResultReady = false;
 
-        // 7. 禁用骰子按钮（UI层面）
+        // 回合制：结束回合，切换到下一个玩家
+        ResumeDiceRoll();
+    }
+
+    /// <summary>
+    /// 恢复掷骰能力 - 事件处理完后调用，让玩家可以继续掷骰子
+    /// </summary>
+    void ResumeDiceRoll()
+    {
+        if (!photonView.IsMine) return;
+
+        // 重置状态
+        isProcessingMovement = false;
+        isCardEvent = false;
+        hasDrawnCard = false;
+        isDrawingDestiny = false;
+        destinyResultReady = false;
+
+        // 回合制模式：不再恢复掷骰能力，直接结束回合，切换到下一个玩家
+        ForceEndTurn();
+    }
+
+    /// <summary>
+    /// 强制结束回合 - 用于玩家主动结束、监狱、止步等需要切换回合的情况
+    /// </summary>
+    void ForceEndTurn()
+    {
+        // 停止所有相关协程
+        if (drawCardTimeoutCoroutine != null)
+        {
+            StopCoroutine(drawCardTimeoutCoroutine);
+            drawCardTimeoutCoroutine = null;
+        }
+
+        if (cardImage != null)
+        {
+            cardImage.transform.localRotation = Quaternion.identity;
+        }
+        if (destinyCardImage != null)
+        {
+            destinyCardImage.transform.localRotation = Quaternion.identity;
+        }
+
+        // 关闭所有面板
+        if (cardDrawPanel != null) cardDrawPanel.SetActive(false);
+        if (destinyDrawPanel != null) destinyDrawPanel.SetActive(false);
+        if (eventUI != null) eventUI.SetActive(false);
+
+        // 清理所有按钮
+        ClearCardEventButtons();
+        ClearOrphanageButtons();
+
+        // 重置状态
+        isProcessingMovement = false;
+        isCardEvent = false;
+        hasDrawnCard = false;
+        isDrawingDestiny = false;
+        destinyResultReady = false;
+        canRollDice = false;
+
+        // 禁用掷骰按钮
         if (UIManager.Instance != null && UIManager.Instance.rollDiceButton != null)
         {
             UIManager.Instance.rollDiceButton.interactable = false;
         }
 
-        // 8. 通知主机结束回合
-        if (NetworkManager.Instance != null)
-        {
-            NetworkManager.Instance.NotifyTurnEnd();
-        }
+        // 结束回合，切换到下一个玩家
+        if (NetworkManager.Instance != null) NetworkManager.Instance.NotifyTurnEnd();
 
-        Debug.Log("[EndTurnCleanup] 回合结束清理完成，骰子已禁用");
+
+    }
+
+    /// <summary>
+    /// 【绑定跟随】被调用时，让绑定的玩家跟随进入相同特殊地图（天堂/地狱）
+    /// </summary>
+    /// <summary>
+    /// 【绑定跟随】被调用时，让绑定的玩家跟随进入相同特殊地图（天堂/地狱）
+    /// </summary>
+    /// <summary>
+    /// 【绑定跟随】发起方进入天堂/地狱时，让绑定了他的本地玩家跟随进入
+    /// </summary>
+    [PunRPC]
+    public void RPC_FollowToMap(int mapTypeInt)
+    {
+        int senderActorNumber = photonView.Owner.ActorNumber;
+
+        // 修复：使用静态 LocalInstance 替代 FindObjectsOfType（跨场景找不到本地玩家）
+        // 每个客户端检查自己的本地玩家是否绑定了 sender
+        PlayerMovement pm = LocalInstance;
+        if (pm == null) return;
+        if (pm.playerData == null || pm.playerData.linkedPlayerActorNumber < 0) return;
+        if (pm.playerData.linkedPlayerActorNumber != senderActorNumber) return;
+        if ((MapType)mapTypeInt == pm.currentMapType) return;
+
+        if ((MapType)mapTypeInt == MapType.Heaven)
+        {
+            pm.isInHeaven = true;
+            pm.isInHell = false;
+            if (!pm.playerData.buffs.Contains(BuffType.LifeDeathHeaven))
+                pm.playerData.photonView.RPC("RPC_AddBuff", RpcTarget.All, (int)BuffType.LifeDeathHeaven);
+            pm.FollowMapSwitchOnly(MapType.Heaven, pm.heavenNormalWaypoints);
+        }
+        else if ((MapType)mapTypeInt == MapType.Hell)
+        {
+            pm.isInHell = true;
+            pm.isInHeaven = false;
+            if (!pm.playerData.buffs.Contains(BuffType.LifeDeathHell))
+                pm.playerData.photonView.RPC("RPC_AddBuff", RpcTarget.All, (int)BuffType.LifeDeathHell);
+            pm.FollowMapSwitchOnly(MapType.Hell, pm.hellNormalWaypoints);
+        }
+    }
+
+    /// <summary>
+    /// 发起方返回普通地图时，让绑定了他的本地玩家跟随返回
+    /// </summary>
+    [PunRPC]
+    public void RPC_FollowToNormalMap(int targetGridIndex)
+    {
+        int senderActorNumber = photonView.Owner.ActorNumber;
+
+        // 修复：使用静态 LocalInstance 替代 FindObjectsOfType（跨场景找不到本地玩家）
+        PlayerMovement pm = LocalInstance;
+        if (pm == null) return;
+        if (pm.playerData == null || pm.playerData.linkedPlayerActorNumber < 0) return;
+        if (pm.playerData.linkedPlayerActorNumber != senderActorNumber) return;
+        if (pm.currentMapType == MapType.Normal) return;
+
+        pm.playerData.photonView.RPC("RPC_RemoveBuff", RpcTarget.All, (int)BuffType.LifeDeathHeaven);
+        pm.playerData.photonView.RPC("RPC_RemoveBuff", RpcTarget.All, (int)BuffType.LifeDeathHell);
+        pm.isInHeaven = false;
+        pm.isInHell = false;
+        MapManager.Instance.SwitchMap(MapType.Normal, pm.currentPoint);
+        pm.waypoints = pm.normalWaypoints;
+        pm.currentPoint = targetGridIndex;
+        if (pm.waypoints != null && pm.waypoints.Length > targetGridIndex)
+        {
+            pm.transform.position = pm.waypoints[targetGridIndex].position;
+            pm.playerData.currentGridIndex = targetGridIndex;
+            pm.photonView.RPC("RPC_SyncPosition", RpcTarget.Others, pm.transform.position, targetGridIndex);
+        }
+        pm.SwitchMapCamera(MapType.Normal);
+        pm.RefreshPlayerInfo();
+    }
+
+    /// <summary>
+    /// 只切换地图和位置，不弹确认按钮，不启用骰子
+    /// </summary>
+    void FollowMapSwitchOnly(MapType newMapType, Transform[] newWaypoints)
+    {
+        MapManager.Instance.SwitchMap(newMapType, currentPoint);
+        waypoints = newWaypoints;
+        currentPoint = 0;
+        if (waypoints != null && waypoints.Length > 0)
+        {
+            transform.position = waypoints[0].position;
+            playerData.currentGridIndex = 0;
+            photonView.RPC("RPC_SyncPosition", RpcTarget.Others, transform.position, 0);
+        }
+        SwitchMapCamera(newMapType);
+        RefreshPlayerInfo();
+        isSwitchingToTop = true;
+        isSwitchingToBack = false;
+        // 注意：不显示确认按钮，不启用骰子
     }
 } // 类结束

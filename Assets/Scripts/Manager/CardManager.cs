@@ -1,9 +1,9 @@
 ﻿using System.Collections.Generic;
 using UnityEngine;
-using Photon.Pun; // ✅ 新增Photon引用
+using Photon.Pun; //新增Photon引用
 using Photon.Realtime;
 
-// ✅ 修复：继承MonoBehaviourPun，这样才能用photonView和RPC
+// 继承MonoBehaviourPun，这样才能用photonView和RPC
 public class CardManager : MonoBehaviourPun
 {
     public static CardManager Instance;
@@ -27,7 +27,6 @@ public class CardManager : MonoBehaviourPun
 
     void InitAllCards()
     {
-        // 你的原有初始化代码不变...
         List<CardData> normalCards = new List<CardData>();
         List<CardData> specialCards = new List<CardData>();
         List<CardData> itemCards = new List<CardData>();
@@ -72,18 +71,17 @@ public class CardManager : MonoBehaviourPun
         negativeCards.Add(new CardData(12, "禁足", "停止对手一回合", CardType.Special, CardEffectType.StopTurn));
     }
 
-    // ✅ 新增主机端的抽卡RPC处理
+    // 新增主机端的抽卡RPC处理
     [PunRPC]
     public void RPC_RequestDrawCard(bool luckyMode, int requesterActor, PhotonMessageInfo info)
     {
-        // ✅ 新增：空引用防护
+        // 空引用防护
         if (!PhotonNetwork.IsMasterClient) return;
         if (NetworkManager.Instance == null) return;
         if (info.Sender == null) return;
 
         if (!NetworkManager.Instance.IsCurrentTurnPlayer(requesterActor))
         {
-            Debug.LogWarning($"非当前回合玩家请求抽卡，拒绝：{info.Sender.NickName}");
             return;
         }
         // 主机统一抽卡
@@ -122,7 +120,6 @@ public class CardManager : MonoBehaviourPun
             {
                 CardData card = JsonUtility.FromJson<CardData>(cardJson);
 
-                // ✅ 修复：只有道具卡（Item类型）才添加到背包，普通卡和特殊卡即时生效
                 if (card.cardType == CardType.Item)
                 {
                     localPlayer.photonView.RPC("RPC_AddCardToBackpack", RpcTarget.All, cardJson);
@@ -155,18 +152,15 @@ public class CardManager : MonoBehaviourPun
         }
     }
 
-    // ✅ 客户端调用这个方法来请求抽卡，给luckyMode加默认值，和原来的方法兼容
+
     public void RequestDrawCard(bool luckyMode = false)
     {
-        // ✅ 新增：空引用防护
         if (PhotonNetwork.LocalPlayer == null)
         {
-            Debug.LogWarning("[RequestDrawCard] LocalPlayer is null, skipping draw card");
             return;
         }
         if (photonView == null)
         {
-            Debug.LogWarning("[RequestDrawCard] photonView is null");
             return;
         }
 
@@ -174,7 +168,6 @@ public class CardManager : MonoBehaviourPun
         photonView.RPC("RPC_RequestDrawCard", RpcTarget.MasterClient, luckyMode, localActor);
     }
 
-    // 原有方法保留，给本地调用用
     public CardData DrawRandomCard(bool luckyMode = false)
     {
         if (luckyMode)

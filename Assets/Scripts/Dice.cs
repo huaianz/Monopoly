@@ -11,11 +11,11 @@ public class Dice : MonoBehaviourPun
     public float torqueForce = 5f;
     public float checkDelay = 2f;
     private bool isRolling = false;
-    //private Vector3[] diceVertices;
     public static Dice Instance { get; private set; }
-
     // 防重复请求标记
     private bool isRequestingRoll = false;
+    private float rollRequestTime = 0f;
+    private const float ROLL_REQUEST_TIMEOUT = 5f; // RPC请求超时时间
 
     void Awake()
     {
@@ -30,31 +30,60 @@ public class Dice : MonoBehaviourPun
         }
     }
 
-    void Start()
+    /// <summary>
+    /// 重置骰子状态，在回合切换时调用，防止状态残留导致无法掷骰子
+    /// </summary>
+    public void ResetDiceState()
     {
-        //MeshFilter mf = diceTransform.GetComponent<MeshFilter>();
-        //diceVertices = mf.mesh.vertices;
+        if (isRolling || isRequestingRoll)
+        {
+            Debug.Log("[Dice] 回合切换，重置骰子状态 isRolling=" + isRolling +
+                      " isRequestingRoll=" + isRequestingRoll);
+        }
+        isRolling = false;
+        isRequestingRoll = false;
+        rollRequestTime = 0f;
+        // 确保刚体停止运动
+        if (rb != null)
+        {
+            rb.isKinematic = true;
+            rb.velocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+        }
+        // 重置骰子位置
+        if (diceTransform != null)
+        {
+            diceTransform.localPosition = new Vector3(0, 2, 0);
+        }
     }
 
     public void RollDice()
     {
-        if (isRolling || isRequestingRoll)
+        // 检查是否正在滚动或请求中，带超时保护
+        if (isRolling) return;
+        if (isRequestingRoll)
         {
-            Debug.LogWarning("骰子正在滚动中或已发送请求");
-            return;
+            // 超时自动重置，防止网络延迟导致永远卡死
+            if (Time.time - rollRequestTime > ROLL_REQUEST_TIMEOUT)
+            {
+                Debug.LogWarning("[Dice] 掷骰子请求超时，自动重置状态");
+                isRequestingRoll = false;
+            }
+            else
+            {
+                return;
+            }
         }
         PlayerData localPlayer = PlayerData.GetLocalPlayer();
         if (localPlayer == null)
         {
-            Debug.LogError("无法获取本地玩家！");
-            return;
-        }
-        if (!localPlayer.IsRoll)
-        {
-            Debug.LogWarning($"不是你的回合，不能掷骰子！");
             return;
         }
 
+        if (!localPlayer.IsRoll || !NetworkManager.Instance.IsCurrentTurnPlayer(PhotonNetwork.LocalPlayer.ActorNumber))
+        {
+            return;
+        }
         // 切换摄像机
         PlayerMovement movement = localPlayer.GetComponent<PlayerMovement>();
         if (movement != null)
@@ -62,74 +91,56 @@ public class Dice : MonoBehaviourPun
             movement.SwitchToDiceCamera();
         }
 
-        // ✅ 修复：客户端向主机请求掷骰子，由主机生成随机种子
-        isRequestingRoll = true;
+        isRequestingRoll = true; rollRequestTime = Time.time; //防止重复点击+记录请求时间
         photonView.RPC("RPC_RequestRollDice", RpcTarget.MasterClient);
     }
-
-    // ✅ 主机处理掷骰子请求，生成权威的随机种子
     [PunRPC]
     private void RPC_RequestRollDice(PhotonMessageInfo info)
     {
         if (!PhotonNetwork.IsMasterClient) return;
-
-        // 校验：只有当前回合玩家才能请求掷骰子
         int requesterActor = info.Sender.ActorNumber;
         if (!NetworkManager.Instance.IsCurrentTurnPlayer(requesterActor))
         {
-            Debug.LogWarning($"非当前回合玩家请求掷骰子，拒绝：{info.Sender.NickName}");
             return;
         }
-
-        // 主机生成统一的随机种子，客户端无法篡改
         int randomSeed = Random.Range(int.MinValue, int.MaxValue);
-        photonView.RPC("RPC_RollDice", RpcTarget.All, randomSeed);
+        photonView.RPC("RPC_RollDice", RpcTarget.All, randomSeed, requesterActor);
     }
-
     // 所有客户端用主机给的种子执行动画，保证完全同步
     [PunRPC]
-    private void RPC_RollDice(int randomSeed)
+    private void RPC_RollDice(int randomSeed, int requesterActor)
     {
         Random.InitState(randomSeed);
         isRequestingRoll = false;
         isRolling = true;
         rb.isKinematic = false;
-
         diceTransform.localPosition = new Vector3(0, 2, 0);
         diceTransform.localRotation = Random.rotation;
-
         Vector3 force = new Vector3(
             Random.Range(-1f, 1f),
             1f,
             Random.Range(-1f, 1f)
         ).normalized * throwForce;
         rb.AddForce(force);
-
         Vector3 torque = new Vector3(
             Random.Range(-1f, 1f),
             Random.Range(-1f, 1f),
             Random.Range(-1f, 1f)
         ).normalized * torqueForce;
         rb.AddTorque(torque);
-
-        StartCoroutine(WaitForDiceStop());
+        StartCoroutine(WaitForDiceStop(requesterActor));
     }
-
-    private IEnumerator WaitForDiceStop()
+    private IEnumerator WaitForDiceStop(int requesterActor)
     {
         yield return new WaitForSeconds(checkDelay);
         while (rb.velocity.magnitude > 0.01f || rb.angularVelocity.magnitude > 0.01f)
         {
             yield return null;
         }
-
         int dicePoint = GetDicePoint();
-        Debug.Log($"骰子停了！点数是: {dicePoint}");
         isRolling = false;
-
-        OnDicePointReady(dicePoint);
+        OnDicePointReady(dicePoint, requesterActor);
     }
-
     private int GetDicePoint()
     {
         (Vector3 localNormal, int point)[] faces = new (Vector3, int)[]
@@ -156,46 +167,52 @@ public class Dice : MonoBehaviourPun
         return result;
     }
 
-    private void OnDicePointReady(int point)
+    private void OnDicePointReady(int point, int requesterActor)
     {
+
+        if (PhotonNetwork.LocalPlayer.ActorNumber != requesterActor)
+        {
+            return;
+        }
+
         PlayerData localPlayer = PlayerData.GetLocalPlayer();
         if (localPlayer == null)
         {
-            Debug.LogError("[OnDicePointReady] 无法获取本地玩家！");
             return;
         }
 
-        // ========== 修改：仅本地玩家记录掷骰子 ==========
-        if (localPlayer.photonView.IsMine)
-        {
-            HistoryManager.RecordRollDice(
-                localPlayer.playerName,
-                localPlayer.photonView.Owner.ActorNumber,
-                point
-            );
-        }
+        // 记录掷骰子
+        ActionLogManager.Log(localPlayer.playerName, ActionType.RollDice,
+            $"掷出了 {point} 点", point, localPlayer.photonView.Owner.ActorNumber);
 
         // 黑金卡效果，由主机校验后同步
-        if (localPlayer.buffs.Contains(BuffType.BlackGoldAddStep))
+        if (PhotonNetwork.IsMasterClient && localPlayer.buffs.Contains(BuffType.BlackGoldAddStep))
         {
-            point += 1;
-            localPlayer.photonView.RPC("RPC_RemoveBuff", RpcTarget.All, (int)BuffType.BlackGoldAddStep);
-            Debug.Log("黑金卡：骰子+1步！");
+            if (localPlayer.blackGoldFreeRentRemainingTimes > 1)
+            {
+                point += 1;
+                localPlayer.blackGoldFreeRentRemainingTimes--;
+            }
+            else
+            {
+                localPlayer.blackGoldFreeRentRemainingTimes = 0;
+                point += 1;
+                localPlayer.photonView.RPC("RPC_RemoveBuff", RpcTarget.All, (int)BuffType.BlackGoldAddStep);
+            }
         }
-
-        if (!localPlayer.IsRoll)
+        //修复：移除PhotonNetwork.IsMasterClient检查，当前回合玩家执行即可
+        //RPC_SetNextStepDouble会通过RPC同步给所有客户端
+        if (localPlayer.nextStepDouble)
         {
-            Debug.LogError($"不是当前回合，不能移动！");
-            return;
+            point *= 2;
+            // 翻倍后取消效果，只生效一次
+            localPlayer.photonView.RPC("RPC_SetNextStepDouble", RpcTarget.All, false);
         }
-
         PlayerMovement movement = localPlayer.GetComponent<PlayerMovement>();
         if (movement == null)
         {
-            Debug.LogError($"玩家没有PlayerMovement组件！");
             return;
         }
-
         movement.SwitchBackToPlayerCamera();
         movement.StartMoveByDicePoint(point);
     }
